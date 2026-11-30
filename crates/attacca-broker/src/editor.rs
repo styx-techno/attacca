@@ -63,6 +63,8 @@ pub enum Op {
     SignalPath { zone_id: String },
     /// List tags (answered with [`Event::Tags`]).
     ListTags,
+    /// The last `max` plays (answered with [`Event::History`]).
+    History { max: usize },
     /// Tag the playing track (or its album), if still `expect_track_id`.
     TagPlaying {
         zone_id: String,
@@ -104,6 +106,8 @@ pub enum Event {
         quality: i64,
         steps: Vec<(i64, String)>,
     },
+    /// Recent plays, newest first.
+    History(Vec<tags::HistoryEntry>),
     /// Tags as (stable id, name).
     Tags(Vec<(String, String)>),
     /// An action succeeded; the message is meant for the user.
@@ -235,6 +239,9 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                     steps: sp.steps.into_iter().map(|st| (st.quality, st.text)).collect(),
                 })
             }),
+            Op::History { max } => {
+                tags::history(s, *max).await.map(|v| on_event(Event::History(v)))
+            }
             Op::ListTags => tags::list(s).await.map(|v| {
                 on_event(Event::Tags(
                     v.into_iter().filter(|t| !t.id.is_empty()).map(|t| (t.id, t.name)).collect(),
@@ -258,6 +265,7 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                 Op::StartRadio { .. } => "Roon Radio",
                 Op::SignalPath { .. } => "Signal path",
                 Op::ListTags | Op::TagPlaying { .. } => "Tag",
+                Op::History { .. } => "History",
                 _ => "Queue edit",
             };
             on_event(Event::Failed(format!("{what} failed: {e}")));

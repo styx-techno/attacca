@@ -28,7 +28,22 @@ pub struct TagInfo {
 pub struct HistoryEntry {
     pub oid: u64,
     pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// When the play ended, as Unix milliseconds (UTC).
+    pub played_at_ms: Option<i64>,
+    pub seconds_played: Option<i64>,
+    /// Played by Roon Radio.
+    pub from_radio: bool,
     pub raw: String,
+}
+
+/// .NET `DateTime.ToBinary()`: the top two bits are the kind, the rest are
+/// 100 ns ticks since 0001-01-01. Returns Unix milliseconds.
+pub fn dotnet_binary_to_unix_ms(v: i64) -> i64 {
+    const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    let ticks = v & ((1i64 << 62) - 1);
+    (ticks - UNIX_EPOCH_TICKS) / 10_000
 }
 
 fn library(g: &Graph) -> Option<u64> {
@@ -257,7 +272,37 @@ pub async fn history(session: &Session, max: usize) -> Result<Vec<HistoryEntry>,
     Ok(session.with_graph(|g| {
         oids.into_iter()
             .take(max)
-            .map(|oid| HistoryEntry { oid, title: title_of(g, oid), raw: g.describe(oid) })
+            .map(|oid| {
+                let o = g.object(oid);
+                let int = |k: &str| o.and_then(|o| o.fields.get(k)).and_then(Value::as_i64);
+                let album = o
+                    .and_then(|o| o.fields.get("Track"))
+                    .and_then(Value::as_ref_id)
+                    .and_then(|t| g.object(t))
+                    .and_then(|t| t.fields.get("Album"))
+                    .and_then(Value::as_ref_id)
+                    .and_then(|a| g.object(a));
+                let astr = |k: &str| {
+                    album
+                        .and_then(|a| a.fields.get(k))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                HistoryEntry {
+                    oid,
+                    title: title_of(g, oid),
+                    artist: astr("PerformedBy"),
+                    album: astr("Title"),
+                    played_at_ms: int("Time").map(dotnet_binary_to_unix_ms),
+                    seconds_played: int("SecondsPlayed"),
+                    from_radio: o
+                        .and_then(|o| o.fields.get("IsFromSwim"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    raw: g.describe(oid),
+                }
+            })
             .collect()
     }))
 }
@@ -265,6 +310,12 @@ pub async fn history(session: &Session, max: usize) -> Result<Vec<HistoryEntry>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_time() {
+        // Live value: 2026-11-30 17:37:26 UTC.
+        assert_eq!(dotnet_binary_to_unix_ms(5251002588887440259) / 1000, 1796060246);
+    }
 
     #[test]
     fn schemas() {

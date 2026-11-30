@@ -95,6 +95,12 @@ pub mod qobject {
         #[cxx_name = "signalPathLoaded"]
         fn signal_path_loaded(self: Pin<&mut App>, json: QString);
 
+        /// Recent plays as a JSON array:
+        /// [{title, artist, album, playedAt (Unix ms), secondsPlayed, fromRadio}, …]
+        #[qsignal]
+        #[cxx_name = "historyLoaded"]
+        fn history_loaded(self: Pin<&mut App>, json: QString);
+
         /// Tags as a JSON array: [{id, name}, …]
         #[qsignal]
         #[cxx_name = "tagsLoaded"]
@@ -205,6 +211,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestSignalPath"]
         fn request_signal_path(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "requestHistory"]
+        fn request_history(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "requestTags"]
@@ -438,6 +448,10 @@ impl qobject::App {
 
     pub fn request_signal_path(self: Pin<&mut Self>) {
         self.send(Cmd::SignalPath);
+    }
+
+    pub fn request_history(self: Pin<&mut Self>) {
+        self.send(Cmd::History);
     }
 
     pub fn request_tags(self: Pin<&mut Self>) {
