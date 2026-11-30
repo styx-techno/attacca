@@ -25,6 +25,8 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-zones [-v]       List zones as the internal protocol sees them (-v: all fields)
     x-queue ZONE [-v]  Print a zone's queue with TransportItemIds (-v: diagnostics)
     x-obj OID…         Describe objects of the internal graph by handle
+    x-tree OID [DEPTH] Describe an object and what it references
+    x-find TYPE        Describe objects whose type name contains TYPE
     x-remove ZONE ID…  Remove queue items (ids as printed by `queue`)
     x-move ZONE ID before|after ID
                        Move a queue item relative to another
@@ -337,6 +339,21 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     println!("  {d}");
                 }
             }
+        }
+        "x-tree" => {
+            let depth = command.get(2).and_then(|d| d.parse().ok()).unwrap_or(3);
+            let oid = ids(&command[1..2])?[0];
+            let mut out = Vec::new();
+            session.with_graph(|g| g.tree(oid, depth, &mut out, 1));
+            out.iter().for_each(|l| println!("{l}"));
+        }
+        "x-find" => {
+            let needle = command.get(1).ok_or_else(|| anyhow::anyhow!("usage: x-find TYPE"))?;
+            let found = session.with_graph(|g| g.find_types(needle));
+            for d in q::describe(&session, &found[..found.len().min(40)]) {
+                println!("  {d}");
+            }
+            println!("{} object(s)", found.len());
         }
         "x-obj" => {
             for d in q::describe(&session, &ids(&command[1..])?) {
