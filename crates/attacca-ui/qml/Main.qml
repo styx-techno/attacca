@@ -155,6 +155,18 @@ ApplicationWindow {
             }
         }
 
+        onTagsLoaded: json => {
+            tagModel.clear()
+            for (const t of JSON.parse(json))
+                tagModel.append(t)
+            if (tagModel.count > 0)
+                tagMenu.open()
+            else {
+                toastLabel.text = "No tags yet"
+                toastTimer.restart()
+            }
+        }
+
         onRaiseWindow: {
             root.show()
             root.raise()
@@ -180,6 +192,7 @@ ApplicationWindow {
     ListModel { id: queueModel }
     ListModel { id: groupModel }
     ListModel { id: playlistModel }
+    ListModel { id: tagModel }
     ListModel { id: navModel }
 
     // Sections Roon's own app has that its extension API does not expose. They
@@ -1496,6 +1509,54 @@ ApplicationWindow {
                         }
                     }
                     Button {
+                        id: tagButton
+                        flat: true
+                        text: "Tag"
+                        icon.source: "qrc:/icons/tag.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestTags()
+
+                        Menu {
+                            id: tagMenu
+                            y: tagButton.height
+
+                            MenuItem {
+                                text: "Tag this track with:"
+                                enabled: false
+                            }
+                            Repeater {
+                                model: tagModel
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.tagPlaying(model.id, false)
+                                }
+                            }
+                            MenuSeparator { visible: app.hasAlbum }
+                            MenuItem {
+                                text: "Tag this album with:"
+                                enabled: false
+                                visible: app.hasAlbum
+                                height: visible ? implicitHeight : 0
+                            }
+                            Repeater {
+                                model: app.hasAlbum ? tagModel : null
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.tagPlaying(model.id, true)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        flat: true
+                        text: "Radio"
+                        icon.source: "qrc:/icons/radio.svg"
+                        icon.color: "#c9cad4"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Start Roon Radio from this track"
+                        onClicked: startRadioDialog.open()
+                    }
+                    Button {
                         flat: true
                         text: "Album"
                         visible: app.hasAlbum
@@ -1618,6 +1679,23 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: startRadioDialog
+        modal: true
+        title: "Start Roon Radio"
+        anchors.centerIn: parent
+        width: Math.min(420, root.width - 48)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: app.startRadioFromTrack()
+
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Start Roon Radio based on \u201c" + app.title + "\u201d? "
+                  + "This replaces the current queue of this zone."
+        }
+    }
+
+    Dialog {
         id: experimentalDialog
         modal: true
         title: "Experimental features"
@@ -1639,8 +1717,9 @@ ApplicationWindow {
                   + "A Roon update can break it at any time; Attacca then turns queue "
                   + "editing off by itself and everything else keeps working.\n\n"
                   + "When on: right-click a queue item to move or remove it, "
-                  + "use the heart next to the playing track, and save the queue "
-                  + "or the playing track to playlists."
+                  + "use the heart next to the playing track, save the queue "
+                  + "or the playing track to playlists, tag it, and start "
+                  + "Roon Radio from it."
         }
     }
 

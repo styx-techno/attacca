@@ -11,6 +11,8 @@
 use crate::favorites;
 use crate::playlists;
 use crate::queue::{self, Placement};
+use crate::radio;
+use crate::tags;
 use crate::session::{Error, Session};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -53,6 +55,18 @@ pub enum Op {
         expect_track_id: i64,
         playlist_id: String,
     },
+    /// Start Roon Radio seeded by the playing track (if still
+    /// `expect_track_id`). Replaces the zone's queue.
+    StartRadio { zone_id: String, expect_track_id: i64 },
+    /// List tags (answered with [`Event::Tags`]).
+    ListTags,
+    /// Tag the playing track (or its album), if still `expect_track_id`.
+    TagPlaying {
+        zone_id: String,
+        expect_track_id: i64,
+        tag_id: String,
+        album: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +94,8 @@ pub enum Event {
     },
     /// Writable playlists as (stable id, name).
     Playlists(Vec<(String, String)>),
+    /// Tags as (stable id, name).
+    Tags(Vec<(String, String)>),
     /// An action succeeded; the message is meant for the user.
     Done(String),
 }
@@ -199,6 +215,17 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
             Op::AddPlayingToPlaylist { zone_id, expect_track_id, playlist_id } => {
                 add_playing(s, zone_id, *expect_track_id, playlist_id, &on_event).await
             }
+            Op::StartRadio { zone_id, expect_track_id } => {
+                start_radio(s, zone_id, *expect_track_id, &on_event).await
+            }
+            Op::ListTags => tags::list(s).await.map(|v| {
+                on_event(Event::Tags(
+                    v.into_iter().filter(|t| !t.id.is_empty()).map(|t| (t.id, t.name)).collect(),
+                ))
+            }),
+            Op::TagPlaying { zone_id, expect_track_id, tag_id, album } => {
+                tag_playing(s, zone_id, *expect_track_id, tag_id, *album, &on_event).await
+            }
         };
         if let Err(e) = res {
             tracing::warn!("broker: {op:?} failed: {e}");
@@ -211,6 +238,8 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                 Op::ListPlaylists | Op::SaveQueue { .. } | Op::AddPlayingToPlaylist { .. } => {
                     "Playlist"
                 }
+                Op::StartRadio { .. } => "Roon Radio",
+                Op::ListTags | Op::TagPlaying { .. } => "Tag",
                 _ => "Queue edit",
             };
             on_event(Event::Failed(format!("{what} failed: {e}")));
@@ -272,5 +301,44 @@ async fn add_playing(
     let name = playlists::name_of(s, pl).unwrap_or_default();
     playlists::add_track(s, pl, &np).await?;
     on_event(Event::Done(format!("Added \"{}\" to \"{name}\"", np.title)));
+    Ok(())
+}
+
+async fn start_radio(
+    s: &Session,
+    zone_id: &str,
+    expect_track_id: i64,
+    on_event: &impl Fn(Event),
+) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if np.track_id != Some(expect_track_id) {
+        return Err(Error::Unsupported("the track changed; try again".into()));
+    }
+    radio::start_from_track(s, zone_id, &np).await?;
+    on_event(Event::Done(format!("Roon Radio started from \"{}\"", np.title)));
+    Ok(())
+}
+
+async fn tag_playing(
+    s: &Session,
+    zone_id: &str,
+    expect_track_id: i64,
+    tag_id: &str,
+    album: bool,
+    on_event: &impl Fn(Event),
+) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if np.track_id != Some(expect_track_id) {
+        return Err(Error::Unsupported("the track changed; try again".into()));
+    }
+    let tag = tags::list(s)
+        .await?
+        .into_iter()
+        .find(|t| t.id == tag_id)
+        .ok_or_else(|| Error::Unsupported("tag not found".into()))?;
+    tags::tag_playing(s, tag.oid, &np, album, true).await?;
+    let name = tag.name;
+    let what = if album { &np.album_title } else { &np.title };
+    on_event(Event::Done(format!("Tagged \"{what}\" with \"{name}\"")));
     Ok(())
 }

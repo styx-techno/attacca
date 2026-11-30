@@ -42,6 +42,9 @@ pub enum Cmd {
     ListPlaylists,
     SaveQueue(String),
     AddPlayingToPlaylist(String),
+    StartRadio,
+    ListTags,
+    TagPlaying { id: String, album: bool },
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -536,6 +539,15 @@ impl BrokerCtx {
                 .to_string();
                 push(&qt, move |mut app| app.as_mut().playlists_loaded(QString::from(&json)));
             }
+            attacca_broker::Event::Tags(list) => {
+                let json = serde_json::Value::Array(
+                    list.into_iter()
+                        .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                        .collect(),
+                )
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().tags_loaded(QString::from(&json)));
+            }
             attacca_broker::Event::Done(msg) | attacca_broker::Event::Failed(msg) => {
                 push(&qt, move |mut app| app.as_mut().toast(QString::from(&msg)));
             }
@@ -586,6 +598,36 @@ impl BrokerCtx {
                 })
             }
             _ => tracing::debug!("add to playlist ignored: track not known yet"),
+        }
+    }
+
+    /// The playing track's library id, if the editor reported it for `zone_id`.
+    fn shown_track_id(&self, zone_id: &str) -> Option<i64> {
+        match self.shown_track.lock().unwrap().clone() {
+            Some((z, track_id)) if z == zone_id => Some(track_id),
+            _ => None,
+        }
+    }
+
+    fn start_radio(&self, zone_id: &str) {
+        match self.shown_track_id(zone_id) {
+            Some(expect_track_id) => self.send(attacca_broker::Op::StartRadio {
+                zone_id: zone_id.to_owned(),
+                expect_track_id,
+            }),
+            None => tracing::debug!("start radio ignored: track not known yet"),
+        }
+    }
+
+    fn tag_playing(&self, zone_id: &str, tag_id: String, album: bool) {
+        match self.shown_track_id(zone_id) {
+            Some(expect_track_id) => self.send(attacca_broker::Op::TagPlaying {
+                zone_id: zone_id.to_owned(),
+                expect_track_id,
+                tag_id,
+                album,
+            }),
+            None => tracing::debug!("tag ignored: track not known yet"),
         }
     }
 
@@ -805,6 +847,22 @@ async fn session(
                     Cmd::AddPlayingToPlaylist(id) => {
                         if let Some(z) = zone {
                             broker.add_playing(&z.zone_id, id);
+                        }
+                        Ok(())
+                    }
+                    Cmd::StartRadio => {
+                        if let Some(z) = zone {
+                            broker.start_radio(&z.zone_id);
+                        }
+                        Ok(())
+                    }
+                    Cmd::ListTags => {
+                        broker.send(attacca_broker::Op::ListTags);
+                        Ok(())
+                    }
+                    Cmd::TagPlaying { id, album } => {
+                        if let Some(z) = zone {
+                            broker.tag_playing(&z.zone_id, id, album);
                         }
                         Ok(())
                     }

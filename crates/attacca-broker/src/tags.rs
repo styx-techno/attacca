@@ -227,7 +227,7 @@ pub async fn items(session: &Session, tag: u64) -> Result<Vec<String>, Error> {
 
 fn title_of(g: &Graph, oid: u64) -> String {
     let Some(o) = g.object(oid) else { return String::new() };
-    if let Some(t) = o.fields.get("Title").and_then(Value::as_str) {
+    if let Some(t) = ["Title", "Name"].iter().find_map(|k| o.fields.get(k).and_then(Value::as_str)) {
         return t.to_owned();
     }
     o.fields

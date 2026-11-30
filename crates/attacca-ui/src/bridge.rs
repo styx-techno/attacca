@@ -89,6 +89,11 @@ pub mod qobject {
         #[cxx_name = "playlistsLoaded"]
         fn playlists_loaded(self: Pin<&mut App>, playlists_json: QString);
 
+        /// Tags as a JSON array: [{id, name}, …]
+        #[qsignal]
+        #[cxx_name = "tagsLoaded"]
+        fn tags_loaded(self: Pin<&mut App>, tags_json: QString);
+
         #[qsignal]
         #[cxx_name = "groupInfo"]
         fn group_info(self: Pin<&mut App>, outputs_json: QString);
@@ -185,6 +190,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "addPlayingToPlaylist"]
         fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString);
+
+        /// Start Roon Radio from the playing track (replaces the queue).
+        #[qinvokable]
+        #[cxx_name = "startRadioFromTrack"]
+        fn start_radio_from_track(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "requestTags"]
+        fn request_tags(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "tagPlaying"]
+        fn tag_playing(self: Pin<&mut Self>, tag_id: &QString, album: bool);
 
         #[qinvokable]
         #[cxx_name = "toggleTrackFavorite"]
@@ -402,6 +420,18 @@ impl qobject::App {
 
     pub fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString) {
         self.send(Cmd::AddPlayingToPlaylist(playlist_id.to_string()));
+    }
+
+    pub fn start_radio_from_track(self: Pin<&mut Self>) {
+        self.send(Cmd::StartRadio);
+    }
+
+    pub fn request_tags(self: Pin<&mut Self>) {
+        self.send(Cmd::ListTags);
+    }
+
+    pub fn tag_playing(self: Pin<&mut Self>, tag_id: &QString, album: bool) {
+        self.send(Cmd::TagPlaying { id: tag_id.to_string(), album });
     }
 
     pub fn toggle_track_favorite(self: Pin<&mut Self>) {

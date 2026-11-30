@@ -50,6 +50,9 @@ pub enum Error {
 
 type Reply = Result<Vec<u8>, Error>;
 
+/// A by-value type's members as the client declared them.
+type Schema = Vec<(String, i32)>;
+
 struct Pending {
     chunks: Vec<u8>,
     tx: oneshot::Sender<Reply>,
@@ -60,7 +63,7 @@ struct Shared {
     pending: Mutex<HashMap<u32, Pending>>,
     methods: Mutex<HashMap<String, u32>>,
     /// Client-declared by-value types: name → (id, schema).
-    types: Mutex<HashMap<String, (u32, Vec<(String, i32)>)>>,
+    types: Mutex<HashMap<String, (u32, Schema)>>,
     next_rid: AtomicU32,
     changed: Notify,
     closed: AtomicBool,

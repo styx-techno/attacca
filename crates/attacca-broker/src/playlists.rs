@@ -97,7 +97,7 @@ pub async fn list(session: &Session) -> Result<Vec<PlaylistInfo>, Error> {
             from_list
         };
         let mut v: Vec<PlaylistInfo> = oids.into_iter().filter_map(|o| info(g, o)).collect();
-        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v.sort_by_key(|p| p.name.to_lowercase());
         v
     }))
 }

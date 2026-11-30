@@ -27,5 +27,6 @@
         <file alias="speaker.svg">assets/speaker.svg</file>
         <file alias="heart.svg">assets/heart.svg</file>
         <file alias="heart_outline.svg">assets/heart_outline.svg</file>
+        <file alias="tag.svg">assets/tag.svg</file>
     </qresource>
 </RCC>
