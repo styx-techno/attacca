@@ -777,7 +777,7 @@ ApplicationWindow {
                             y: queueMenuButton.height
 
                             MenuItem {
-                                text: "Edit queue (experimental)"
+                                text: "Experimental features"
                                 checkable: true
                                 checked: root.experimentalQueue
                                 onTriggered: {
@@ -1094,6 +1094,18 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             visible: text !== ""
                         }
+                    }
+                    ToolButton {
+                        visible: root.experimentalQueue && app.favoriteKnown
+                        icon.source: app.trackFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.width: 18
+                        icon.height: 18
+                        icon.color: app.trackFavorite ? root.Material.accent : "#c9cad4"
+                        ToolTip.visible: hovered
+                        ToolTip.text: app.trackFavorite ? "Remove track from favorites"
+                                                        : "Add track to favorites"
+                        onClicked: app.toggleTrackFavorite()
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -1427,6 +1439,30 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
                 }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    visible: root.experimentalQueue && app.favoriteKnown
+                    spacing: 8
+
+                    Button {
+                        flat: true
+                        text: "Track"
+                        icon.source: app.trackFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.color: app.trackFavorite ? root.Material.accent : "#c9cad4"
+                        onClicked: app.toggleTrackFavorite()
+                    }
+                    Button {
+                        flat: true
+                        text: "Album"
+                        visible: app.hasAlbum
+                        icon.source: app.albumFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.color: app.albumFavorite ? root.Material.accent : "#c9cad4"
+                        onClicked: app.toggleAlbumFavorite()
+                    }
+                }
             }
 
             RowLayout {
@@ -1525,7 +1561,7 @@ ApplicationWindow {
     Dialog {
         id: experimentalDialog
         modal: true
-        title: "Edit queue (experimental)"
+        title: "Experimental features"
         anchors.centerIn: parent
         width: Math.min(460, root.width - 48)
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -1538,12 +1574,13 @@ ApplicationWindow {
         Label {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: "Roon's official extension API cannot remove or reorder queue items. "
+            text: "Roon's official extension API cannot edit the queue or set favorites. "
                   + "This option uses Roon's internal desktop protocol instead.\n\n"
                   + "That protocol is undocumented and not supported by Roon Labs. "
                   + "A Roon update can break it at any time; Attacca then turns queue "
                   + "editing off by itself and everything else keeps working.\n\n"
-                  + "When on: right-click a queue item to move or remove it."
+                  + "When on: right-click a queue item to move or remove it, "
+                  + "and use the heart next to the playing track."
         }
     }
 

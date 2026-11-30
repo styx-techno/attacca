@@ -47,6 +47,12 @@ pub mod qobject {
         #[qproperty(QString, queue_edit_state, cxx_name = "queueEditState")]
         /// Why editing is unavailable (for the UI), else empty.
         #[qproperty(QString, queue_edit_note, cxx_name = "queueEditNote")]
+        /// Favorite state of the playing track (experimental; valid while
+        /// `favorite_known`).
+        #[qproperty(bool, favorite_known, cxx_name = "favoriteKnown")]
+        #[qproperty(bool, track_favorite, cxx_name = "trackFavorite")]
+        #[qproperty(bool, album_favorite, cxx_name = "albumFavorite")]
+        #[qproperty(bool, has_album, cxx_name = "hasAlbum")]
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
@@ -164,6 +170,14 @@ pub mod qobject {
         fn clear_upcoming(self: Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name = "toggleTrackFavorite"]
+        fn toggle_track_favorite(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "toggleAlbumFavorite"]
+        fn toggle_album_favorite(self: Pin<&mut Self>);
+
+        #[qinvokable]
         #[cxx_name = "requestGroupInfo"]
         fn request_group_info(self: Pin<&mut Self>);
 
@@ -206,6 +220,10 @@ pub struct AppRust {
     loop_mode: QString,
     queue_edit_state: QString,
     queue_edit_note: QString,
+    favorite_known: bool,
+    track_favorite: bool,
+    album_favorite: bool,
+    has_album: bool,
 }
 
 impl Default for AppRust {
@@ -236,6 +254,10 @@ impl Default for AppRust {
             loop_mode: QString::from("disabled"),
             queue_edit_state: QString::from("off"),
             queue_edit_note: QString::default(),
+            favorite_known: false,
+            track_favorite: false,
+            album_favorite: false,
+            has_album: false,
         }
     }
 }
@@ -348,6 +370,16 @@ impl qobject::App {
 
     pub fn clear_upcoming(self: Pin<&mut Self>) {
         self.send(Cmd::QueueClearUpcoming);
+    }
+
+    pub fn toggle_track_favorite(self: Pin<&mut Self>) {
+        let on = !*self.track_favorite();
+        self.send(Cmd::SetFavorite { album: false, on });
+    }
+
+    pub fn toggle_album_favorite(self: Pin<&mut Self>) {
+        let on = !*self.album_favorite();
+        self.send(Cmd::SetFavorite { album: true, on });
     }
 
     pub fn request_group_info(self: Pin<&mut Self>) {

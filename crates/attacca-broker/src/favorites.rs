@@ -139,6 +139,12 @@ fn zone_now_playing(g: &Graph, zone_id: &str) -> Result<NowPlaying, Error> {
     })
 }
 
+/// Current favorite flag of the playing track (or its album) in the graph.
+pub fn state(g: &Graph, zone_id: &str, album: bool) -> Option<bool> {
+    let np = zone_now_playing(g, zone_id).ok()?;
+    Some(if album { np.album_favorite } else { np.track_favorite })
+}
+
 /// The playing track of a zone with its favorite state. Waits briefly for
 /// the chain to be loaded, since a fresh session receives it in pieces.
 pub async fn now_playing(session: &Session, zone_id: &str) -> Result<NowPlaying, Error> {

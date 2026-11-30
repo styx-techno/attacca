@@ -8,6 +8,7 @@
 //! - Fail-closed: an incompatible Core flips the status to `Unavailable` and
 //!   the editor stops connecting until it is re-created.
 
+use crate::favorites;
 use crate::queue::{self, Placement};
 use crate::session::{Error, Session};
 use std::time::Duration;
@@ -30,6 +31,17 @@ pub enum Op {
     Remove { zone_id: String, ids: Vec<u64> },
     Move { zone_id: String, ids: Vec<u64>, to: Placement },
     ClearUpcoming { zone_id: String },
+    /// Report the playing track's favorite state (answered with
+    /// [`Event::Favorites`]).
+    RefreshFavorites { zone_id: String },
+    /// Heart or un-heart the playing track or its album — only if the
+    /// playing track is still `expect_track_id`.
+    SetFavorite {
+        zone_id: String,
+        expect_track_id: i64,
+        album: bool,
+        on: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +59,14 @@ pub enum Event {
     Status(Status),
     /// An edit failed; the message is meant for the user.
     Failed(String),
+    /// Favorite state of the track playing in `zone_id`.
+    Favorites {
+        zone_id: String,
+        track_id: i64,
+        track: bool,
+        album: bool,
+        has_album: bool,
+    },
 }
 
 /// Handle to the editor task. Dropping it stops the task and closes the
@@ -56,7 +76,7 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn spawn(target: Target, on_event: impl Fn(Event) + Send + 'static) -> Editor {
+    pub fn spawn(target: Target, on_event: impl Fn(Event) + Send + Sync + 'static) -> Editor {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(run(target, rx, on_event));
         Editor { tx }
@@ -146,12 +166,58 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
             Op::Remove { zone_id, ids } => queue::remove(s, zone_id, ids).await,
             Op::Move { zone_id, ids, to } => queue::move_items(s, zone_id, ids, *to).await,
             Op::ClearUpcoming { zone_id } => queue::clear_upcoming(s, zone_id).await.map(|_| ()),
+            Op::RefreshFavorites { zone_id } => report_favorites(s, zone_id, &on_event).await,
+            Op::SetFavorite { zone_id, expect_track_id, album, on } => {
+                set_favorite(s, zone_id, *expect_track_id, *album, *on, &on_event).await
+            }
         };
         if let Err(e) = res {
             tracing::warn!("broker: {op:?} failed: {e}");
-            on_event(Event::Failed(format!("Queue edit failed: {e}")));
+            if matches!(op, Op::RefreshFavorites { .. }) {
+                // Nothing playing or not loaded: not worth a toast.
+                continue;
+            }
+            let what = if matches!(op, Op::SetFavorite { .. }) { "Favorite" } else { "Queue edit" };
+            on_event(Event::Failed(format!("{what} failed: {e}")));
             // Start from a fresh session (and fresh handles) next time.
             session = None;
         }
     }
+}
+
+async fn report_favorites(s: &Session, zone_id: &str, on_event: &impl Fn(Event)) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if let Some(track_id) = np.track_id {
+        on_event(Event::Favorites {
+            zone_id: zone_id.to_owned(),
+            track_id,
+            track: np.track_favorite,
+            album: np.album_favorite,
+            has_album: np.album_id.is_some(),
+        });
+    }
+    Ok(())
+}
+
+async fn set_favorite(
+    s: &Session,
+    zone_id: &str,
+    expect_track_id: i64,
+    album: bool,
+    on: bool,
+    on_event: &impl Fn(Event),
+) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if np.track_id != Some(expect_track_id) {
+        // The track changed under the user's click; don't heart the wrong one.
+        return report_favorites(s, zone_id, on_event).await;
+    }
+    let target = if album { favorites::Target::Album } else { favorites::Target::Track };
+    favorites::set_favorite(s, &np, target, on).await?;
+    // The Core pushes the new state to this session; report it once it lands.
+    s.wait_for(Duration::from_secs(3), |g| {
+        favorites::state(g, zone_id, album) == Some(on)
+    })
+    .await;
+    report_favorites(s, zone_id, on_event).await
 }
