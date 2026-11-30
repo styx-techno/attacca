@@ -21,6 +21,7 @@ pub mod favorites;
 pub mod frame;
 pub mod graph;
 pub mod handshake;
+pub mod metadata;
 pub mod playlists;
 pub mod queue;
 pub mod radio;

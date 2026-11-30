@@ -42,6 +42,8 @@ Roon update; no pairing needed, the Core is found via SOOD):
                        Start Roon Radio from the track playing in SEED_ZONE
                        (default ZONE). REPLACES the queue of ZONE
     x-radio-now ZONE   Let Roon Radio take over now (Zone::AutoSwimNow)
+    x-album-title ZONE set TITLE|clear
+                       Set a local title for the playing album, or drop that edit
     x-tags             List tags
     x-tag ZONE TAG track|album add|remove
                        Add/remove the playing track or album to a tag (by handle)
@@ -407,6 +409,25 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     p.item_count.map_or("?".into(), |c| c.to_string())
                 );
             }
+        }
+        "x-album-title" => {
+            use attacca_broker::metadata::{edit_album_title, TitleEdit};
+            let z = zone_id()?;
+            let edit = match (command.get(2).map(String::as_str), command.get(3)) {
+                (Some("set"), Some(t)) => TitleEdit::Set(t.clone()),
+                (Some("clear"), _) => TitleEdit::Clear,
+                _ => anyhow::bail!("usage: x-album-title ZONE set TITLE|clear"),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            let id = np.album_id.ok_or_else(|| anyhow::anyhow!("no album id"))?;
+            println!("album {:?} (id {id}): {edit:?}", np.album_title);
+            edit_album_title(&session, id, &edit).await?;
+            println!("Library::Edit accepted; re-reading in a new session\u{2026}");
+            drop(session);
+            let s2 = Session::connect(&target_host, broker_id, "Attacca CLI").await?;
+            q::probe(&s2).await?;
+            let np2 = attacca_broker::favorites::now_playing(&s2, &z).await?;
+            println!("album title now {:?}", np2.album_title);
         }
         "x-tags" => {
             for t in attacca_broker::tags::list(&session).await? {
