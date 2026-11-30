@@ -17,6 +17,7 @@
 //! (MIT), ported to Rust.
 
 pub mod editor;
+pub mod favorites;
 pub mod frame;
 pub mod graph;
 pub mod handshake;

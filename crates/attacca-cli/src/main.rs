@@ -31,6 +31,8 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-move ZONE ID before|after ID
                        Move a queue item relative to another
     x-clear ZONE       Remove everything after the current track
+    x-fav ZONE [-v | track|album on|off]
+                       Show or set the favorite state of the playing track/album
 
 OPTIONS:
     --host <IP>        Skip discovery and connect directly to this host
@@ -302,6 +304,7 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
     use attacca_broker::{queue as q, Placement, Session};
 
     let target = broker_target(host).await?;
+    let (target_host, broker_id) = (target.host.clone(), target.server_broker_id);
     let session =
         Session::connect(&target.host, target.server_broker_id, &target.client_name).await?;
     let n = q::probe(&session).await?;
@@ -336,6 +339,44 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
             }
             if command.get(1).map(String::as_str) == Some("-v") {
                 for d in q::describe_zones(&session) {
+                    println!("  {d}");
+                }
+            }
+        }
+        "x-fav" => {
+            use attacca_broker::favorites as f;
+            let z = zone_id()?;
+            let np = f::now_playing(&session, &z).await?;
+            println!(
+                "now playing: {:?} (track id {:?}, favorite {}) on {:?} (album id {:?}, favorite {})",
+                np.title, np.track_id, np.track_favorite, np.album_title, np.album_id, np.album_favorite
+            );
+            if let [what, state] = &command[2..] {
+                let target = match what.as_str() {
+                    "track" => f::Target::Track,
+                    "album" => f::Target::Album,
+                    _ => anyhow::bail!("usage: x-fav ZONE [track|album on|off]"),
+                };
+                let on = match state.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => anyhow::bail!("usage: x-fav ZONE [track|album on|off]"),
+                };
+                f::set_favorite(&session, &np, target, on).await?;
+                println!("FavoriteOrBan sent; re-reading in a new session…");
+                drop(session);
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                let s2 = Session::connect(&target_host, broker_id, "Attacca CLI").await?;
+                q::probe(&s2).await?;
+                let np2 = f::now_playing(&s2, &z).await?;
+                println!("track favorite {} / album favorite {}", np2.track_favorite, np2.album_favorite);
+                for d in f::describe_now_playing(&s2, &np2) {
+                    println!("  {d}");
+                }
+                return Ok(());
+            }
+            if command.get(2).map(String::as_str) == Some("-v") {
+                for d in f::describe_now_playing(&session, &np) {
                     println!("  {d}");
                 }
             }
