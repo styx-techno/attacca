@@ -35,7 +35,7 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-pl-save ZONE NAME        Save the zone's queue as a new playlist
     x-pl-add ZONE PLAYLIST     Append the playing track to a playlist (by handle)
     x-pl-items PLAYLIST        List a playlist's items
-    x-pl-remove PLAYLIST ITEM… Remove items (by item handle)
+    x-pl-remove PLAYLIST ID…   Remove items (by PlaylistItemId, the \"id\" column)
     x-pl-delete PLAYLIST       Delete a playlist named \"Attacca test...\" (test cleanup)
     x-fav ZONE [-v | track|album on|off]
                        Show or set the favorite state of the playing track/album
@@ -424,8 +424,12 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
         }
         "x-pl-remove" => {
             let pl = ids(&command[1..2])?[0];
-            let its = ids(&command[2..])?;
-            attacca_broker::playlists::remove_items(&session, pl, &its)?;
+            let its: Vec<i64> = command[2..]
+                .iter()
+                .map(|a| a.parse().map_err(|_| anyhow::anyhow!("item id {a:?} is not a number")))
+                .collect::<anyhow::Result<_>>()?;
+            let n = attacca_broker::playlists::remove_items(&session, pl, &its).await?;
+            println!("removing {n} item(s)");
             tokio::time::sleep(Duration::from_millis(800)).await;
             for it in attacca_broker::playlists::items(&session, pl).await? {
                 println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);

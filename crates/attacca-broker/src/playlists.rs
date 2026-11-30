@@ -183,18 +183,33 @@ pub async fn items(session: &Session, playlist: u64) -> Result<Vec<PlaylistItem>
     }))
 }
 
-/// `Playlists::RemoveItems` (fire-and-forget).
-pub fn remove_items(session: &Session, playlist: u64, items: &[u64]) -> Result<(), Error> {
+/// `Playlists::RemoveItems` (fire-and-forget), by stable `PlaylistItemId`.
+///
+/// Item handles are only valid in the session whose `GetItems` query
+/// produced them (a handle from another session is silently ignored by the
+/// Core), so this lists the items first and removes the matching handles.
+/// Returns how many items were matched.
+pub async fn remove_items(session: &Session, playlist: u64, item_ids: &[i64]) -> Result<usize, Error> {
     let svc = session
         .with_graph(service)
         .ok_or_else(|| Error::Unsupported("no Playlists service".into()))?;
+    let oids: Vec<u64> = items(session, playlist)
+        .await?
+        .into_iter()
+        .filter(|i| i.item_id.is_some_and(|id| item_ids.contains(&id)))
+        .map(|i| i.oid)
+        .collect();
+    if oids.is_empty() {
+        return Err(Error::Unsupported("no such items in the playlist".into()));
+    }
     let mut w = Writer::new();
-    w.object_ref(playlist).ref_collection(items);
+    w.object_ref(playlist).ref_collection(&oids);
     let sig = format!(
         "{API}.Playlists::RemoveItems({API}.Playlist, \
          System.Collections.Generic.IEnumerable<{API}.PlaylistItem>)"
     );
-    session.call_no_reply(svc, &sig, &w.into_bytes())
+    session.call_no_reply(svc, &sig, &w.into_bytes())?;
+    Ok(oids.len())
 }
 
 /// `Playlists::Delete`. Only used to clean up after tests.

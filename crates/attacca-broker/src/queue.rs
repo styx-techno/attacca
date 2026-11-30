@@ -126,17 +126,39 @@ pub fn describe_zones(session: &Session) -> Vec<String> {
 }
 
 /// Zone handles with their official ids and names, for diagnostics.
+/// A zone's display name. Current Cores carry no name on the Zone itself;
+/// it lives on the zone's endpoints (`Zone.Endpoints` → `Endpoint.Name`),
+/// joined with " + " for grouped zones.
+fn zone_name(g: &crate::graph::Graph, z: &crate::graph::Object) -> String {
+    if let Some(n) = ["Name", "DisplayName"]
+        .iter()
+        .find_map(|k| z.fields.get(k).and_then(Value::as_str))
+    {
+        return n.to_owned();
+    }
+    z.fields
+        .get("Endpoints")
+        .and_then(Value::as_ref_id)
+        .and_then(|l| g.object(l))
+        .and_then(|l| l.items.as_ref())
+        .map(|(_, items)| {
+            items
+                .iter()
+                .filter_map(Value::as_ref_id)
+                .filter_map(|e| g.object(e))
+                .filter_map(|e| e.fields.get("Name").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        })
+        .unwrap_or_default()
+}
+
 pub fn zones(session: &Session) -> Vec<(String, String)> {
     session.with_graph(|g| {
         g.objects_of("Zone")
             .filter_map(|z| {
                 let id = hex(z.fields.get("ZoneId")?.as_bytes()?);
-                let name = ["Name", "DisplayName"]
-                    .iter()
-                    .find_map(|k| z.fields.get(k).and_then(Value::as_str))
-                    .unwrap_or("")
-                    .to_owned();
-                Some((id, name))
+                Some((id, zone_name(g, z)))
             })
             .collect()
     })
