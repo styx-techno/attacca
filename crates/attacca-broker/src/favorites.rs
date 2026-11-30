@@ -165,6 +165,31 @@ pub fn describe_now_playing(session: &Session, np: &NowPlaying) -> Vec<String> {
     })
 }
 
+fn link(session: &Session, target: Target, id: i64, broker: u64) -> Result<Vec<u8>, Error> {
+    let (name, members) = link_schema(target);
+    let members: Vec<(&str, i32)> = members.iter().map(|(m, t)| (m.as_str(), *t)).collect();
+    let mut id_bytes = Writer::new();
+    id_bytes.flex_long(id as u64);
+    let mut broker_bytes = Writer::new();
+    broker_bytes.object_ref(broker);
+    session.inline_struct(
+        &name,
+        &members,
+        &[(1, id_bytes.into_bytes()), (2, broker_bytes.into_bytes())],
+    )
+}
+
+/// An inline `TrackLink` for the playing track (a `TrackBase` argument).
+pub fn track_link(session: &Session, np: &NowPlaying) -> Result<Vec<u8>, Error> {
+    let broker = np
+        .broker_oid
+        .ok_or_else(|| Error::Unsupported("track has no Broker".into()))?;
+    let id = np
+        .track_id
+        .ok_or_else(|| Error::Unsupported("no library id for this track".into()))?;
+    link(session, Target::Track, id, broker)
+}
+
 /// Set (or clear) the favorite flag of the playing track or its album.
 pub async fn set_favorite(
     session: &Session,
@@ -189,17 +214,7 @@ pub async fn set_favorite(
     }
     .ok_or_else(|| Error::Unsupported("no library id for this item".into()))?;
 
-    let (name, members) = link_schema(target);
-    let members: Vec<(&str, i32)> = members.iter().map(|(m, t)| (m.as_str(), *t)).collect();
-    let mut id_bytes = Writer::new();
-    id_bytes.flex_long(id as u64);
-    let mut broker_bytes = Writer::new();
-    broker_bytes.object_ref(broker);
-    let link = session.inline_struct(
-        &name,
-        &members,
-        &[(1, id_bytes.into_bytes()), (2, broker_bytes.into_bytes())],
-    )?;
+    let link = link(session, target, id, broker)?;
 
     let mut w = Writer::new();
     w.sooid(&profile)

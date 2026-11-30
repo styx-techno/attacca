@@ -31,6 +31,12 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-move ZONE ID before|after ID
                        Move a queue item relative to another
     x-clear ZONE       Remove everything after the current track
+    x-playlists        List playlists
+    x-pl-save ZONE NAME        Save the zone's queue as a new playlist
+    x-pl-add ZONE PLAYLIST     Append the playing track to a playlist (by handle)
+    x-pl-items PLAYLIST        List a playlist's items
+    x-pl-remove PLAYLIST ITEM… Remove items (by item handle)
+    x-pl-delete PLAYLIST       Delete a playlist named \"Attacca test...\" (test cleanup)
     x-fav ZONE [-v | track|album on|off]
                        Show or set the favorite state of the playing track/album
 
@@ -380,6 +386,60 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     println!("  {d}");
                 }
             }
+        }
+        "x-playlists" => {
+            for p in attacca_broker::playlists::list(&session).await? {
+                println!(
+                    "  {:>8}  {}{}  ({} items)",
+                    p.oid,
+                    p.name,
+                    if p.writable { "" } else { " [read-only]" },
+                    p.item_count.map_or("?".into(), |c| c.to_string())
+                );
+            }
+        }
+        "x-pl-save" => {
+            let z = zone_id()?;
+            let name = command.get(2).ok_or_else(|| anyhow::anyhow!("usage: x-pl-save ZONE NAME"))?;
+            let oid = attacca_broker::playlists::save_queue(&session, &z, name).await?;
+            println!("created playlist {oid} {:?}", attacca_broker::playlists::name_of(&session, oid));
+        }
+        "x-pl-add" => {
+            // x-pl-add ZONE PLAYLIST_OID: append the playing track
+            let z = zone_id()?;
+            let pl = ids(&command[2..3])?[0];
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            println!("adding {:?} to {:?}", np.title, attacca_broker::playlists::name_of(&session, pl));
+            attacca_broker::playlists::add_track(&session, pl, &np).await?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-items" => {
+            let pl = ids(&command[1..2])?[0];
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-remove" => {
+            let pl = ids(&command[1..2])?[0];
+            let its = ids(&command[2..])?;
+            attacca_broker::playlists::remove_items(&session, pl, &its)?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-delete" => {
+            // Safety: only playlists whose name starts with "Attacca test".
+            let pl = ids(&command[1..2])?[0];
+            let name = attacca_broker::playlists::name_of(&session, pl).unwrap_or_default();
+            if !name.starts_with("Attacca test") {
+                anyhow::bail!("refusing to delete {name:?}: only \"Attacca test…\" playlists");
+            }
+            attacca_broker::playlists::delete(&session, pl).await?;
+            println!("deleted {name:?}");
         }
         "x-tree" => {
             let depth = command.get(2).and_then(|d| d.parse().ok()).unwrap_or(3);
