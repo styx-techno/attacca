@@ -75,6 +75,16 @@ fn describe_step(detail: &Object) -> String {
             int(detail, "FromBitsPerSample").unwrap_or(0),
             int(detail, "ToBitsPerSample").unwrap_or(0)
         ),
+        "Truncate" => format!(
+            "Bit depth {} → {} bit (truncated)",
+            int(detail, "FromBitsPerSample").unwrap_or(0),
+            int(detail, "ToBitsPerSample").unwrap_or(0)
+        ),
+        // OutputType is a numeric enum we don't know the names of.
+        "Output" => match s("Model") {
+            Some(m) => format!("Output: {m}"),
+            None => "Output".to_owned(),
+        },
         "SampleRateConversion" => {
             let mut t = format!(
                 "Sample rate conversion {} → {}",
