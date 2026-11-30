@@ -141,12 +141,14 @@ pub async fn tag_playing(
     let explicit = session.inline_struct(&ename, &emembers, &[(index, items.into_bytes())])?;
     let (pname, pmembers) = edit_schema();
     let pmembers: Vec<(&str, i32)> = pmembers.iter().map(|(m, t)| (m.as_str(), *t)).collect();
-    let tag_name = session
-        .with_graph(|g| {
-            g.object(tag)
-                .and_then(|t| t.fields.get("Name").and_then(Value::as_str).map(str::to_owned))
-        })
-        .ok_or_else(|| Error::Unsupported("tag not loaded".into()))?;
+    // The tag must be known to this session (an unloaded handle is rejected
+    // with UnexpectedError), so list the tags first.
+    let tag_name = list(session)
+        .await?
+        .into_iter()
+        .find(|t| t.oid == tag)
+        .map(|t| t.name)
+        .ok_or_else(|| Error::Unsupported("tag not found".into()))?;
     let mut name_bytes = Writer::new();
     name_bytes.string(&tag_name);
     let params = session.inline_struct(
