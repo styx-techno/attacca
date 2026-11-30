@@ -101,10 +101,13 @@ fn explicit_schema() -> (String, Vec<(String, i32)>) {
 
 fn edit_schema() -> (String, Vec<(String, i32)>) {
     let name = format!("{API}.EditTagParameters");
-    let members = vec![(
-        format!("{API}.EditExplicitTagParameters {name}::EditExplicitTag"),
-        23,
-    )];
+    // Name is sent unchanged; without it the Core answered UnexpectedError
+    // (probably treated as a rename to nothing).
+    let members = vec![
+        (format!("string {name}::Name"), 20),
+        (format!("bool {name}::AllowDuplicateName"), 2),
+        (format!("{API}.EditExplicitTagParameters {name}::EditExplicitTag"), 23),
+    ];
     (name, members)
 }
 
@@ -138,7 +141,19 @@ pub async fn tag_playing(
     let explicit = session.inline_struct(&ename, &emembers, &[(index, items.into_bytes())])?;
     let (pname, pmembers) = edit_schema();
     let pmembers: Vec<(&str, i32)> = pmembers.iter().map(|(m, t)| (m.as_str(), *t)).collect();
-    let params = session.inline_struct(&pname, &pmembers, &[(1, explicit)])?;
+    let tag_name = session
+        .with_graph(|g| {
+            g.object(tag)
+                .and_then(|t| t.fields.get("Name").and_then(Value::as_str).map(str::to_owned))
+        })
+        .ok_or_else(|| Error::Unsupported("tag not loaded".into()))?;
+    let mut name_bytes = Writer::new();
+    name_bytes.string(&tag_name);
+    let params = session.inline_struct(
+        &pname,
+        &pmembers,
+        &[(1, name_bytes.into_bytes()), (2, vec![1]), (3, explicit)],
+    )?;
 
     let mut w = Writer::new();
     w.object_ref(tag).raw(&params);
@@ -215,7 +230,7 @@ mod tests {
         );
         let (_, p) = edit_schema();
         assert_eq!(
-            p[0].0,
+            p[2].0,
             "Sooloos.Broker.Api.EditExplicitTagParameters Sooloos.Broker.Api.EditTagParameters::EditExplicitTag"
         );
     }
