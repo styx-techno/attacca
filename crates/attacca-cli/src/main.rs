@@ -42,6 +42,10 @@ Roon update; no pairing needed, the Core is found via SOOD):
                        Start Roon Radio from the track playing in SEED_ZONE
                        (default ZONE). REPLACES the queue of ZONE
     x-radio-now ZONE   Let Roon Radio take over now (Zone::AutoSwimNow)
+    x-tags             List tags
+    x-tag ZONE TAG track|album add|remove
+                       Add/remove the playing track or album to a tag (by handle)
+    x-history [N]      Show the last N plays (default 10)
     x-fav ZONE [-v | track|album on|off]
                        Show or set the favorite state of the playing track/album
 
@@ -401,6 +405,44 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     if p.writable { "" } else { " [read-only]" },
                     p.item_count.map_or("?".into(), |c| c.to_string())
                 );
+            }
+        }
+        "x-tags" => {
+            for t in attacca_broker::tags::list(&session).await? {
+                println!("  {:>8}  {}  {}", t.oid, t.id, t.name);
+            }
+        }
+        "x-tag" => {
+            let z = zone_id()?;
+            let tag = ids(&command[2..3])?[0];
+            let album = match command.get(3).map(String::as_str) {
+                Some("track") => false,
+                Some("album") => true,
+                _ => anyhow::bail!("usage: x-tag ZONE TAG track|album add|remove"),
+            };
+            let add = match command.get(4).map(String::as_str) {
+                Some("add") => true,
+                Some("remove") => false,
+                _ => anyhow::bail!("usage: x-tag ZONE TAG track|album add|remove"),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            println!(
+                "{} {:?} {} tag {tag}",
+                if add { "adding" } else { "removing" },
+                if album { &np.album_title } else { &np.title },
+                if add { "to" } else { "from" }
+            );
+            attacca_broker::tags::tag_playing(&session, tag, &np, album, add).await?;
+            println!("EditTag accepted");
+        }
+        "x-history" => {
+            let n = command.get(1).and_then(|n| n.parse().ok()).unwrap_or(10);
+            let v = attacca_broker::tags::history(&session, n).await?;
+            for (i, h) in v.iter().enumerate() {
+                println!("  {:>3}  {}", i + 1, h.title);
+                if i < 2 {
+                    println!("       {}", h.raw);
+                }
             }
         }
         "x-radio" => {

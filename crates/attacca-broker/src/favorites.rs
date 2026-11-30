@@ -190,6 +190,17 @@ pub fn track_link(session: &Session, np: &NowPlaying) -> Result<Vec<u8>, Error> 
     link(session, Target::Track, id, broker)
 }
 
+/// An inline `AlbumLink` for the playing track's album (an `AlbumBase` argument).
+pub fn album_link(session: &Session, np: &NowPlaying) -> Result<Vec<u8>, Error> {
+    let broker = np
+        .broker_oid
+        .ok_or_else(|| Error::Unsupported("track has no Broker".into()))?;
+    let id = np
+        .album_id
+        .ok_or_else(|| Error::Unsupported("no library id for this album".into()))?;
+    link(session, Target::Album, id, broker)
+}
+
 /// Set (or clear) the favorite flag of the playing track or its album.
 pub async fn set_favorite(
     session: &Session,

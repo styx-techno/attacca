@@ -25,6 +25,7 @@ pub mod playlists;
 pub mod queue;
 pub mod radio;
 pub mod session;
+pub mod tags;
 pub mod wire;
 
 pub use editor::{Editor, Event, Op, Status, Target};
