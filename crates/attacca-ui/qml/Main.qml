@@ -33,12 +33,27 @@ ApplicationWindow {
     property int browseCount: 0
     property bool inSearch: false
     property bool gridMode: false
+    // What the shown list itself is: an album's artist and cover, an
+    // artist's picture. Album and artist pages get Roon's header layout.
+    property string browseSubtitle: ""
+    property string browseImage: ""
+    // "album", "artist" or "" for a plain list.
+    property string pageKind: ""
+    // The page's own "Play Album"/"Play Artist" entry, lifted out of the
+    // list into the header's buttons (counted in browseSkipped).
+    property string playKey: ""
+    property int browseSkipped: 0
     property string activeNav: ""
     property bool queueOpen: false
     // Opt-in: queue editing through Roon's internal (unofficial) protocol.
     property bool experimentalQueue: false
     readonly property bool canEditQueue: app.queueEditState === "ready"
     property bool npOpen: false
+    // Sidebar entry the user last opened, as a JSON path of browse titles.
+    // Roon reopens where you left off; so do we (Albums on first start).
+    property string lastNav: '["Library","Albums"]'
+    property bool navRestored: false
+    property var rootSections: []
 
     // At the browse root the sidebar already lists every section, so repeating
     // it in the content area is pure duplication — show a prompt instead.
@@ -51,6 +66,23 @@ ApplicationWindow {
         property alias windowHeight: root.height
         property alias queueOpen: root.queueOpen
         property alias experimentalQueue: root.experimentalQueue
+        property alias lastNav: root.lastNav
+    }
+
+    // A reconnect starts again at the browse root; reopen the last section.
+    Connections {
+        target: app
+        function onConnectionStateChanged() {
+            if (app.connectionState !== "connected")
+                root.navRestored = false
+        }
+    }
+
+    function openNav(pathJson) {
+        root.activeNav = pathJson
+        root.lastNav = pathJson
+        root.npOpen = false
+        app.browsePath(pathJson)
     }
 
     Shortcut {
@@ -95,31 +127,43 @@ ApplicationWindow {
             app.setExperimental(root.experimentalQueue)
         }
 
-        onBrowseReset: (title, level, count, isSearch) => {
+        onBrowseReset: (title, level, count, isSearch, subtitle, imageKey) => {
             browseModel.clear()
+            root.browseSubtitle = subtitle
+            root.browseImage = imageKey
+            root.pageKind = ""
+            root.playKey = ""
+            root.browseSkipped = 0
             root.browseTitle = title
             root.browseLevel = level
             root.browseCount = count
             root.inSearch = isSearch
-            if (level === 0 && !isSearch)
+            if (level === 0 && !isSearch) {
                 root.activeNav = ""
+                if (!root.navRestored) {
+                    root.navRestored = true
+                    if (root.lastNav !== "")
+                        root.openNav(root.lastNav)
+                }
+            }
         }
 
         onBrowseItems: json => {
-            const items = JSON.parse(json)
-            const firstBatch = browseModel.count === 0
+            let items = JSON.parse(json)
+            const firstBatch = browseModel.count === 0 && root.browseSkipped === 0
+
+            // An album or artist opens with a "Play Album"/"Play Artist"
+            // entry; Roon shows that as buttons in a header, not a row.
+            if (firstBatch && items.length > 0 && root.browseLevel > 0
+                    && items[0].hint === "action_list"
+                    && items[0].title.indexOf("Play ") === 0) {
+                root.playKey = items[0].itemKey
+                root.browseSkipped = 1
+                items = items.slice(1)
+            }
+
             for (const it of items)
                 browseModel.append(it)
-
-            // The browse root IS Roon's own top-level menu, so the sidebar is
-            // populated from it rather than from a hardcoded list that would
-            // drift from whatever the core actually offers.
-            if (root.browseLevel === 0 && !root.inSearch && firstBatch) {
-                navModel.clear()
-                for (const it of items)
-                    if (it.itemKey !== "")
-                        navModel.append(it)
-            }
 
             if (firstBatch && items.length > 0) {
                 let withArt = 0
@@ -128,7 +172,46 @@ ApplicationWindow {
                         withArt++
                 root.gridMode = app.imageBase.toString() !== ""
                         && withArt / items.length >= 0.5
+                if (root.playKey !== "")
+                    root.pageKind = root.gridMode ? "artist" : "album"
             }
+        }
+
+        // The sidebar is built from what the core actually offers, laid out
+        // the way Roon's desktop app does: the services and radio first, then
+        // "My Library" opened up (Albums, Artists, …) with Playlists, and
+        // Roon's Settings in the menu instead of the list.
+        onNavLoaded: (rootJson, libraryJson) => {
+            const top = JSON.parse(rootJson)
+            const lib = JSON.parse(libraryJson)
+            root.rootSections = top
+            const skip = t => ["library", "settings", "search", "playlists"]
+                              .indexOf(t.toLowerCase()) >= 0
+            navModel.clear()
+            for (const t of top)
+                if (!skip(t))
+                    navModel.append({ header: false, title: t, path: JSON.stringify([t]) })
+            if (lib.length > 0 || top.indexOf("Playlists") >= 0)
+                navModel.append({ header: true, title: "My Library", path: "" })
+            const libPath = top.find(t => t.toLowerCase() === "library") || "Library"
+            for (const t of lib)
+                if (t.toLowerCase() !== "search")
+                    navModel.append({ header: false, title: t, path: JSON.stringify([libPath, t]) })
+            for (const t of top)
+                if (t.toLowerCase() === "playlists")
+                    navModel.append({ header: false, title: t, path: JSON.stringify([t]) })
+        }
+
+        onActionsLoaded: (title, json) => {
+            actionModel.clear()
+            for (const a of JSON.parse(json))
+                actionModel.append(a)
+            actionMenu.heading = title
+            actionMenu.chosen = ""
+            if (actionModel.count > 0)
+                actionMenu.popup()
+            else
+                app.dismissActions()
         }
 
         onToast: message => {
@@ -215,6 +298,7 @@ ApplicationWindow {
     ListModel { id: playlistModel }
     ListModel { id: tagModel }
     ListModel { id: signalPathModel }
+    ListModel { id: actionModel }
     ListModel { id: historyModel }
 
     // "18:37" for today, otherwise "30.11. 18:37" in the user's locale.
@@ -235,28 +319,6 @@ ApplicationWindow {
     }
     ListModel { id: navModel }
 
-    // Sections Roon's own app has that its extension API does not expose. They
-    // are shown rather than hidden so the absence reads as a documented limit
-    // instead of a missing feature.
-    ListModel {
-        id: lockedNavModel
-        ListElement {
-            title: "Home"
-            icon: "qrc:/icons/home.svg"
-            why: "Roon's home screen — Daily Mixes and recommendations — is not exposed to extensions."
-        }
-        ListElement {
-            title: "Discover"
-            icon: "qrc:/icons/album.svg"
-            why: "Discover is not exposed to extensions by Roon's API."
-        }
-        ListElement {
-            title: "Settings"
-            icon: "qrc:/icons/settings.svg"
-            why: "Roon's settings, DSP engine and signal path are not reachable through the extension API."
-        }
-    }
-
     function fmt(s) {
         s = Math.max(0, Math.round(s))
         var m = Math.floor(s / 60)
@@ -271,24 +333,19 @@ ApplicationWindow {
     }
 
     function maybeLoadMore() {
-        if (browseModel.count < root.browseCount && !app.browseBusy)
+        if (browseModel.count + root.browseSkipped < root.browseCount && !app.browseBusy)
             app.loadMore()
     }
 
-    // Roon's own browse root already offers some of the sections we list as
-    // unavailable (Settings, notably, exists as a limited hierarchy). Showing
-    // both a working and a locked copy reads as a bug, so the locked entry
-    // yields. Touching navModel.count keeps this binding live.
-    function navHas(title) {
-        for (let i = 0; i < navModel.count; i++)
-            if (navModel.get(i).title === title)
-                return true
-        return false
+    function rootHas(title) {
+        return root.rootSections.indexOf(title) >= 0
     }
 
     function navIcon(title) {
         const t = title.toLowerCase()
-        if (t.indexOf("artist") >= 0) return "qrc:/icons/artist.svg"
+        if (t.indexOf("artist") >= 0 || t.indexOf("composer") >= 0) return "qrc:/icons/artist.svg"
+        if (t.indexOf("track") >= 0) return "qrc:/icons/note.svg"
+        if (t.indexOf("tag") >= 0) return "qrc:/icons/tag.svg"
         if (t.indexOf("album") >= 0) return "qrc:/icons/album.svg"
         if (t.indexOf("playlist") >= 0) return "qrc:/icons/playlist.svg"
         if (t.indexOf("radio") >= 0) return "qrc:/icons/radio.svg"
@@ -323,6 +380,171 @@ ApplicationWindow {
         event.accepted = true
     }
 
+    function countText(n, one, many) {
+        return Number(n).toLocaleString(Qt.locale(), "f", 0) + " " + (n === 1 ? one : many)
+    }
+
+    // Track rows on an album page come as "3. Title"; split off the number
+    // so it can sit in its own column like in Roon.
+    function trackParts(title) {
+        const m = /^(\d+)\.\s+(.*)$/.exec(title)
+        return m ? { number: m[1], title: m[2] } : { number: "", title: title }
+    }
+
+    // ── Page header: Roon's album/artist layout, or a large title ──
+    // A Component, not an inline component: those can't see this file's ids.
+    Component {
+        id: pageHeaderBody
+        Item {
+            readonly property bool rich: root.pageKind !== ""
+            implicitHeight: rich ? hero.implicitHeight + 40 : plain.implicitHeight + 28
+
+            // Album / artist: artwork left, text and play buttons right.
+            RowLayout {
+                id: hero
+                visible: parent.rich
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                anchors.margins: 16
+                anchors.topMargin: 22
+                spacing: 24
+
+                Rectangle {
+                    Layout.preferredWidth: root.pageKind === "artist" ? 168 : 216
+                    Layout.preferredHeight: Layout.preferredWidth
+                    Layout.alignment: Qt.AlignTop
+                    radius: root.pageKind === "artist" ? width / 2 : 4
+                    color: "#191920"
+                    clip: true
+
+                    Image {
+                        id: heroArt
+                        anchors.fill: parent
+                        source: root.thumb(root.browseImage, 480)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        visible: root.pageKind !== "artist"
+                    }
+                    // Round artist picture, as in Roon.
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: heroArt
+                        visible: root.pageKind === "artist"
+                        maskEnabled: true
+                        maskSource: heroMask
+                    }
+                    Item {
+                        id: heroMask
+                        anchors.fill: parent
+                        layer.enabled: true
+                        visible: false
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                        }
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        source: root.pageKind === "artist" ? "qrc:/icons/artist.svg"
+                                                           : "qrc:/icons/album.svg"
+                        sourceSize.width: 48
+                        sourceSize.height: 48
+                        opacity: 0.15
+                        visible: root.browseImage === ""
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 6
+
+                    Label {
+                        text: root.pageKind === "artist" ? "ARTIST" : "ALBUM"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.2
+                        color: root.textDim
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.browseTitle
+                        font.pixelSize: 30
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.browseSubtitle
+                        font.pixelSize: 16
+                        color: "#c9cad4"
+                        elide: Text.ElideRight
+                        visible: text !== ""
+                    }
+                    Label {
+                        text: root.pageKind === "artist"
+                              ? root.countText(browseModel.count, "album", "albums")
+                              : root.countText(browseModel.count, "track", "tracks")
+                        font.pixelSize: 12
+                        color: root.textDim
+                    }
+
+                    RowLayout {
+                        Layout.topMargin: 10
+                        spacing: 8
+
+                        Button {
+                            text: "Play now"
+                            icon.source: "qrc:/icons/play.svg"
+                            icon.width: 16
+                            icon.height: 16
+                            icon.color: "#101014"
+                            Material.background: root.Material.accent
+                            Material.foreground: "#101014"
+                            onClicked: app.playNow(root.playKey)
+                        }
+                        // Everything else Roon offers for it (Add Next, Queue,
+                        // Start Radio, Shuffle, …) in the usual popup.
+                        Button {
+                            text: "\u22ef"
+                            flat: true
+                            ToolTip.visible: hovered
+                            ToolTip.text: "More options"
+                            onClicked: app.browseInto(root.playKey)
+                        }
+                    }
+                }
+            }
+
+            // Any other list: large title with the item count, like Roon's
+            // "Albums · 1,964".
+            RowLayout {
+                id: plain
+                visible: !parent.rich
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                anchors.margins: 16
+                anchors.topMargin: 18
+                spacing: 12
+
+                Label {
+                    text: root.browseTitle
+                    font.pixelSize: 26
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: parent.width * 0.7
+                }
+                Label {
+                    Layout.alignment: Qt.AlignBaseline
+                    text: root.countText(root.browseCount - root.browseSkipped, "item", "items")
+                    font.pixelSize: 13
+                    color: root.textDim
+                }
+                Item { Layout.fillWidth: true }
+            }
+        }
+    }
+
     // ══════════════════════════════ Main shell ═════════════════════════════
     Item {
         anchors.fill: parent
@@ -346,26 +568,86 @@ ApplicationWindow {
                 anchors.rightMargin: 1
                 spacing: 0
 
-                // Wordmark + which core we are attached to
-                ColumnLayout {
+                // Menu button, wordmark and core, where Roon keeps its
+                // hamburger menu and the name of the core you are on.
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 18
-                    Layout.bottomMargin: 10
-                    spacing: 1
+                    Layout.margins: 10
+                    Layout.bottomMargin: 8
+                    spacing: 6
 
-                    Label {
-                        text: "Attacca"
-                        font.pixelSize: 19
-                        font.bold: true
-                        font.letterSpacing: 0.5
+                    ToolButton {
+                        id: mainMenuButton
+                        text: "\u2630"
+                        font.pixelSize: 18
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Menu"
+                        onClicked: mainMenu.open()
+
+                        Menu {
+                            id: mainMenu
+                            y: mainMenuButton.height
+
+                            MenuItem {
+                                text: "Play to this computer\u2026"
+                                onTriggered: bridgeWizard.open()
+                            }
+                            MenuItem {
+                                text: "Group zones\u2026"
+                                onTriggered: app.requestGroupInfo()
+                            }
+                            MenuItem {
+                                text: "Recently played\u2026"
+                                enabled: root.canEditQueue
+                                onTriggered: app.requestHistory()
+                            }
+                            MenuItem {
+                                text: "Roon settings"
+                                visible: root.rootHas("Settings")
+                                height: visible ? implicitHeight : 0
+                                // Not remembered as the last section: the
+                                // app should never reopen into settings.
+                                onTriggered: {
+                                    root.activeNav = ""
+                                    root.npOpen = false
+                                    app.browsePath(JSON.stringify(["Settings"]))
+                                }
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                text: "Experimental features"
+                                checkable: true
+                                checked: root.experimentalQueue
+                                onTriggered: {
+                                    if (root.experimentalQueue) {
+                                        root.experimentalQueue = false
+                                        app.setExperimental(false)
+                                    } else {
+                                        experimentalDialog.open()
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Label {
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: app.coreName
-                        font.pixelSize: 11
-                        color: root.textDim
-                        elide: Text.ElideRight
-                        visible: text !== ""
+                        spacing: 0
+
+                        Label {
+                            text: "Attacca"
+                            font.pixelSize: 17
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: app.coreName
+                            font.pixelSize: 11
+                            color: root.textDim
+                            elide: Text.ElideRight
+                            visible: text !== ""
+                        }
                     }
                 }
 
@@ -379,14 +661,17 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {}
 
                     delegate: ItemDelegate {
+                        id: navRow
+                        required property bool header
+                        required property string title
+                        required property string path
+                        readonly property bool active: !header && root.activeNav === path
+
                         width: nav.width
-                        height: 38
-                        highlighted: root.activeNav === model.title
-                        onClicked: {
-                            root.activeNav = model.title
-                            root.npOpen = false
-                            app.browseInto(model.itemKey)
-                        }
+                        height: header ? 40 : 36
+                        enabled: !header
+                        highlighted: active
+                        onClicked: root.openNav(path)
 
                         // Roon marks the active section with a bar down the
                         // leading edge rather than a filled row.
@@ -394,77 +679,42 @@ ApplicationWindow {
                             anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
                             width: 3
                             color: root.Material.accent
-                            visible: root.activeNav === model.title
+                            visible: navRow.active
                         }
 
-                        contentItem: RowLayout {
-                            spacing: 12
-
-                            Image {
-                                source: root.navIcon(model.title)
-                                sourceSize.width: 17
-                                sourceSize.height: 17
-                                opacity: root.activeNav === model.title ? 0.95 : 0.5
-                            }
+                        contentItem: Item {
+                            // Section heading, small caps like Roon's
+                            // "MY LIBRARY".
                             Label {
-                                Layout.fillWidth: true
-                                text: model.title
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                                color: root.activeNav === model.title ? "#f0f0f5" : "#b9bac4"
+                                anchors.left: parent.left
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 4
+                                visible: navRow.header
+                                text: navRow.title.toUpperCase()
+                                font.pixelSize: 11
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                                color: root.textDim
                             }
-                        }
-                    }
-                }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    height: 1
-                    color: root.lineColor
-                    visible: navModel.count > 0
-                }
+                            RowLayout {
+                                anchors.fill: parent
+                                spacing: 12
+                                visible: !navRow.header
 
-                Repeater {
-                    model: lockedNavModel
-
-                    ItemDelegate {
-                        Layout.fillWidth: true
-                        visible: !root.navHas(model.title)
-                        height: visible ? 36 : 0
-                        enabled: false
-                        opacity: 1.0
-                        hoverEnabled: true
-
-                        // enabled:false kills hover, so the explanation rides
-                        // on a HoverHandler instead of the delegate.
-                        HoverHandler { id: lockHover; enabled: true }
-                        ToolTip.visible: lockHover.hovered
-                        ToolTip.text: model.why
-                        ToolTip.delay: 300
-
-                        contentItem: RowLayout {
-                            spacing: 12
-
-                            Image {
-                                source: model.icon
-                                sourceSize.width: 17
-                                sourceSize.height: 17
-                                opacity: 0.22
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: model.title
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                                color: root.textOff
-                            }
-                            Image {
-                                source: "qrc:/icons/lock.svg"
-                                sourceSize.width: 12
-                                sourceSize.height: 12
-                                opacity: 0.28
+                                Image {
+                                    source: root.navIcon(navRow.title)
+                                    sourceSize.width: 17
+                                    sourceSize.height: 17
+                                    opacity: navRow.active ? 0.95 : 0.5
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: navRow.title
+                                    font.pixelSize: 13
+                                    elide: Text.ElideRight
+                                    color: navRow.active ? "#f0f0f5" : "#b9bac4"
+                                }
                             }
                         }
                     }
@@ -510,20 +760,11 @@ ApplicationWindow {
                             onClicked: (root.inSearch && root.browseLevel === 0)
                                        ? app.browseHome() : app.browseBack()
                         }
-                        ToolButton {
-                            icon.source: "qrc:/icons/home.svg"
-                            icon.width: 18
-                            icon.height: 18
-                            icon.color: "#c9cad4"
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Library root"
-                            onClicked: app.browseHome()
-                        }
 
                         Label {
                             Layout.fillWidth: true
                             Layout.leftMargin: 6
-                            text: root.browseTitle
+                            text: root.atRoot || root.inSearch ? root.browseTitle : ""
                             font.pixelSize: 17
                             font.bold: true
                             elide: Text.ElideRight
@@ -583,7 +824,7 @@ ApplicationWindow {
                         }
                         Label {
                             Layout.alignment: Qt.AlignHCenter
-                            text: "Choose a section to browse"
+                            text: "Choose a section in the sidebar"
                             font.pixelSize: 15
                             color: root.textDim
                         }
@@ -613,6 +854,7 @@ ApplicationWindow {
                         cellHeight: cellWidth + 46
                         onAtYEndChanged: if (atYEnd) maybeLoadMore()
                         onDraggingChanged: if (dragging) gridAnim.stop()
+                        header: Component { Loader { width: grid.width; sourceComponent: pageHeaderBody } }
 
                         ScrollBar.vertical: ScrollBar {}
 
@@ -654,14 +896,6 @@ ApplicationWindow {
                                         opacity: tileHover.hovered ? 0.35 : 0
                                         Behavior on opacity { NumberAnimation { duration: 120 } }
                                     }
-                                    Image {
-                                        anchors.centerIn: parent
-                                        source: "qrc:/icons/play.svg"
-                                        sourceSize.width: 40
-                                        sourceSize.height: 40
-                                        opacity: tileHover.hovered ? 0.92 : 0
-                                        Behavior on opacity { NumberAnimation { duration: 120 } }
-                                    }
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -683,6 +917,25 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: if (model.itemKey !== "") app.browseInto(model.itemKey)
+                            }
+
+                            // Roon's hover play button plays the album
+                            // straight away; the rest of the tile opens it.
+                            RoundButton {
+                                x: (parent.width - width) / 2
+                                y: 8 + (parent.width - 16 - height) / 2
+                                implicitWidth: 52
+                                implicitHeight: 52
+                                visible: tileHover.hovered && model.itemKey !== ""
+                                         && (model.hint === "list" || model.hint === "action_list")
+                                icon.source: "qrc:/icons/play.svg"
+                                icon.width: 22
+                                icon.height: 22
+                                icon.color: "#101014"
+                                Material.background: root.Material.accent
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Play now"
+                                onClicked: app.playNow(model.itemKey)
                             }
                         }
                     }
@@ -722,15 +975,48 @@ ApplicationWindow {
                         model: root.gridMode ? null : browseModel
                         onAtYEndChanged: if (atYEnd) maybeLoadMore()
                         onDraggingChanged: if (dragging) listAnim.stop()
+                        header: Component { Loader { width: list.width; sourceComponent: pageHeaderBody } }
 
                         ScrollBar.vertical: ScrollBar {}
 
                         delegate: ItemDelegate {
+                            id: row
                             width: list.width
                             onClicked: if (model.itemKey !== "") app.browseInto(model.itemKey)
+                            readonly property var parts: root.pageKind === "album"
+                                                         ? root.trackParts(model.title) : null
+                            readonly property bool playable: model.hint === "action_list"
+                                                             || model.hint === "list"
 
                             contentItem: RowLayout {
                                 spacing: 12
+
+                                // Album pages: track number column that
+                                // turns into a play button on hover.
+                                Item {
+                                    implicitWidth: 28
+                                    implicitHeight: 36
+                                    visible: row.parts !== null
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: row.parts ? row.parts.number : ""
+                                        font.pixelSize: 13
+                                        color: root.textDim
+                                        visible: !row.hovered
+                                    }
+                                    ToolButton {
+                                        anchors.centerIn: parent
+                                        visible: row.hovered && row.playable
+                                        icon.source: "qrc:/icons/play.svg"
+                                        icon.width: 16
+                                        icon.height: 16
+                                        icon.color: "#f0f0f5"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Play now"
+                                        onClicked: app.playNow(model.itemKey)
+                                    }
+                                }
 
                                 Rectangle {
                                     implicitWidth: 40
@@ -753,7 +1039,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
-                                        text: model.title
+                                        text: row.parts ? row.parts.title : model.title
                                         font.pixelSize: 14
                                         elide: Text.ElideRight
                                     }
@@ -842,19 +1128,6 @@ ApplicationWindow {
                             id: queueOptionsMenu
                             y: queueMenuButton.height
 
-                            MenuItem {
-                                text: "Experimental features"
-                                checkable: true
-                                checked: root.experimentalQueue
-                                onTriggered: {
-                                    if (root.experimentalQueue) {
-                                        root.experimentalQueue = false
-                                        app.setExperimental(false)
-                                    } else {
-                                        experimentalDialog.open()
-                                    }
-                                }
-                            }
                             MenuItem {
                                 text: "Save queue as playlist\u2026"
                                 enabled: root.canEditQueue && queueModel.count > 0
@@ -1133,7 +1406,8 @@ ApplicationWindow {
                         }
                         Image {
                             anchors.centerIn: parent
-                            source: "qrc:/icons/chevron_up.svg"
+                            source: root.npOpen ? "qrc:/icons/chevron_down.svg"
+                                                : "qrc:/icons/chevron_up.svg"
                             sourceSize.width: 22
                             sourceSize.height: 22
                             opacity: artHover.hovered ? 0.95 : 0
@@ -1143,7 +1417,7 @@ ApplicationWindow {
                             id: artHover
                             cursorShape: Qt.PointingHandCursor
                         }
-                        TapHandler { onTapped: root.npOpen = true }
+                        TapHandler { onTapped: root.npOpen = !root.npOpen }
                     }
 
                     ColumnLayout {
@@ -1253,6 +1527,17 @@ ApplicationWindow {
                                         : app.loopMode === "loop_one" ? "Repeat track" : "Repeat off"
                             onClicked: app.cycleLoop()
                         }
+
+                        ToolButton {
+                            icon.source: "qrc:/icons/radio.svg"
+                            icon.width: 17
+                            icon.height: 17
+                            icon.color: app.autoRadio ? root.Material.accent : "#6a6b75"
+                            ToolTip.visible: hovered
+                            ToolTip.text: app.autoRadio ? "Roon Radio on \u2014 keeps playing after the queue"
+                                                        : "Roon Radio off"
+                            onClicked: app.toggleRadio()
+                        }
                     }
 
                     RowLayout {
@@ -1327,16 +1612,6 @@ ApplicationWindow {
                         onClicked: root.queueOpen = !root.queueOpen
                     }
 
-                    ToolButton {
-                        icon.source: "qrc:/icons/link.svg"
-                        icon.width: 18
-                        icon.height: 18
-                        icon.color: "#c9cad4"
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Group zones"
-                        onClicked: app.requestGroupInfo()
-                    }
-
                     // Zone picker, in Roon's bottom-right corner position
                     ItemDelegate {
                         id: zoneButton
@@ -1366,27 +1641,144 @@ ApplicationWindow {
                             }
                         }
 
-                        Menu {
+                        // Roon's zone picker: every zone with what it is
+                        // playing, the volume of the selected one, and
+                        // grouping, in one panel above the button.
+                        Popup {
                             id: zoneMenu
-                            y: -height - 4
+                            readonly property var zones: JSON.parse(app.zoneDetails)
+                            width: 340
+                            x: zoneButton.width - width
+                            y: -height - 6
+                            padding: 8
 
-                            Repeater {
-                                model: app.zoneList
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 2
 
-                                MenuItem {
-                                    required property int index
-                                    required property string modelData
-                                    text: modelData
-                                    checkable: true
-                                    checked: index === app.zoneIndex
-                                    onTriggered: app.selectZone(index)
+                                Label {
+                                    Layout.margins: 8
+                                    text: "ZONES"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    font.letterSpacing: 1.2
+                                    color: root.textDim
                                 }
-                            }
 
-                            MenuSeparator {}
-                            MenuItem {
-                                text: "Play to this computer…"
-                                onTriggered: bridgeWizard.open()
+                                Repeater {
+                                    model: zoneMenu.zones
+
+                                    ItemDelegate {
+                                        id: zoneRowItem
+                                        required property int index
+                                        required property var modelData
+                                        readonly property bool current: index === app.zoneIndex
+                                        Layout.fillWidth: true
+                                        highlighted: current
+                                        onClicked: {
+                                            app.selectZone(index)
+                                            zoneMenu.close()
+                                        }
+
+                                        contentItem: RowLayout {
+                                            spacing: 12
+
+                                            Image {
+                                                source: "qrc:/icons/speaker.svg"
+                                                sourceSize.width: 18
+                                                sourceSize.height: 18
+                                                opacity: zoneRowItem.current ? 0.95 : 0.5
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 0
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: zoneRowItem.modelData.name
+                                                    font.pixelSize: 14
+                                                    font.bold: zoneRowItem.current
+                                                    color: zoneRowItem.current ? root.Material.accent : "#e8e8ee"
+                                                    elide: Text.ElideRight
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: zoneRowItem.modelData.nowPlaying !== ""
+                                                          ? zoneRowItem.modelData.nowPlaying : "Nothing playing"
+                                                    font.pixelSize: 11
+                                                    color: root.textDim
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                            Image {
+                                                source: zoneRowItem.modelData.state === "Playing"
+                                                        ? "qrc:/icons/play.svg" : "qrc:/icons/pause.svg"
+                                                sourceSize.width: 12
+                                                sourceSize.height: 12
+                                                opacity: 0.5
+                                                visible: zoneRowItem.modelData.state === "Playing"
+                                                         || zoneRowItem.modelData.state === "Paused"
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.margins: 8
+                                    visible: app.hasVolume
+                                    spacing: 8
+                                    Image {
+                                        source: "qrc:/icons/volume.svg"
+                                        sourceSize.width: 16
+                                        sourceSize.height: 16
+                                        opacity: 0.6
+                                    }
+                                    Slider {
+                                        id: zoneVolume
+                                        Layout.fillWidth: true
+                                        from: app.volumeMin
+                                        to: app.volumeMax
+                                        onMoved: app.changeVolume(value)
+                                        Binding on value {
+                                            when: !zoneVolume.pressed
+                                            value: app.volume
+                                        }
+                                    }
+                                    Label {
+                                        text: Math.round(app.volume)
+                                        font.pixelSize: 12
+                                        color: root.textDim
+                                        Layout.preferredWidth: 28
+                                    }
+                                }
+
+                                MenuSeparator { Layout.fillWidth: true }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Button {
+                                        flat: true
+                                        text: "Group zones\u2026"
+                                        icon.source: "qrc:/icons/link.svg"
+                                        icon.color: "#c9cad4"
+                                        onClicked: {
+                                            zoneMenu.close()
+                                            app.requestGroupInfo()
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Button {
+                                        flat: true
+                                        text: "This computer\u2026"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Play to this computer"
+                                        onClicked: {
+                                            zoneMenu.close()
+                                            bridgeWizard.open()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1396,9 +1788,12 @@ ApplicationWindow {
     }
 
     // ══════════════════ Full-screen now playing (from the bar) ═════════════
+    // Like Roon, the transport bar stays visible underneath; Now Playing
+    // only takes over the area above it.
     Rectangle {
         id: npView
         anchors.fill: parent
+        anchors.bottomMargin: app.connectionState === "connected" ? transport.height : 0
         color: "#0f0f13"
         visible: opacity > 0
         opacity: root.npOpen ? 1 : 0
@@ -1454,11 +1849,24 @@ ApplicationWindow {
                 }
             }
 
+            // Roon's Now Playing: cover on the left, big type on the right;
+            // stacked on narrow windows.
+            GridLayout {
+                id: npBody
+                readonly property bool wide: npView.width >= 900
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.leftMargin: 40
+                Layout.rightMargin: 40
+                Layout.bottomMargin: 32
+                columns: wide ? 2 : 1
+                columnSpacing: 48
+                rowSpacing: 16
+
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: 24
-                Layout.rightMargin: 24
+                Layout.preferredWidth: npBody.wide ? npBody.width * 0.45 : -1
 
                 Rectangle {
                     id: npArt
@@ -1490,37 +1898,50 @@ ApplicationWindow {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                spacing: 2
+                Layout.preferredWidth: npBody.wide ? npBody.width * 0.55 : -1
+                Layout.alignment: npBody.wide ? Qt.AlignVCenter : Qt.AlignTop
+                spacing: 6
 
                 Label {
                     Layout.fillWidth: true
                     text: app.title
-                    font.pixelSize: 24
+                    font.pixelSize: npBody.wide ? 38 : 24
                     font.bold: true
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
                 Label {
                     Layout.fillWidth: true
                     text: app.artist
-                    font.pixelSize: 15
-                    color: "#b9bac4"
+                    font.pixelSize: npBody.wide ? 20 : 15
+                    color: "#c9cad4"
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
                 Label {
                     Layout.fillWidth: true
                     text: app.album
-                    font.pixelSize: 13
+                    font.pixelSize: npBody.wide ? 16 : 13
                     color: root.textDim
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    text: app.zoneIndex >= 0 && app.zoneIndex < app.zoneList.length
+                          ? "Playing on " + app.zoneList[app.zoneIndex] : ""
+                    font.pixelSize: 12
+                    color: root.textOff
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
+                }
+                // Wraps on narrow widths instead of pushing buttons off-screen.
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.alignment: npBody.wide ? Qt.AlignLeft : Qt.AlignHCenter
+                    Layout.topMargin: 10
                     visible: root.experimentalQueue && app.favoriteKnown
                     spacing: 8
 
@@ -1681,95 +2102,6 @@ ApplicationWindow {
                     }
                 }
             }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                spacing: 10
-
-                Label {
-                    text: fmt(npSeek.pressed ? npSeek.value : app.seekPosition)
-                    font.pixelSize: 12
-                    color: root.textDim
-                }
-                Slider {
-                    id: npSeek
-                    Layout.fillWidth: true
-                    from: 0
-                    to: Math.max(1, app.trackLength)
-                    enabled: app.trackLength > 0
-                    onPressedChanged: if (!pressed) app.seekTo(value)
-
-                    Binding on value {
-                        when: !npSeek.pressed
-                        value: app.seekPosition
-                    }
-                }
-                Label {
-                    text: fmt(app.trackLength)
-                    font.pixelSize: 12
-                    color: root.textDim
-                }
-            }
-
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.bottomMargin: 24
-                spacing: 20
-
-                ToolButton {
-                    icon.source: "qrc:/icons/shuffle.svg"
-                    icon.width: 19
-                    icon.height: 19
-                    icon.color: app.shuffle ? root.Material.accent : "#6a6b75"
-                    ToolTip.visible: hovered
-                    ToolTip.text: app.shuffle ? "Shuffle on" : "Shuffle off"
-                    onClicked: app.toggleShuffle()
-                }
-                RoundButton {
-                    flat: true
-                    icon.source: "qrc:/icons/prev.svg"
-                    icon.width: 26
-                    icon.height: 26
-                    icon.color: enabled ? "#c9cad4" : root.textOff
-                    implicitWidth: 54
-                    implicitHeight: 54
-                    enabled: app.canPrevious
-                    onClicked: app.previous()
-                }
-                RoundButton {
-                    implicitWidth: 72
-                    implicitHeight: 72
-                    icon.source: app.playState === "Playing" ? "qrc:/icons/pause.svg"
-                                                             : "qrc:/icons/play.svg"
-                    icon.width: 32
-                    icon.height: 32
-                    icon.color: "#101014"
-                    Material.background: root.Material.accent
-                    onClicked: app.playPause()
-                }
-                RoundButton {
-                    flat: true
-                    icon.source: "qrc:/icons/next.svg"
-                    icon.width: 26
-                    icon.height: 26
-                    icon.color: enabled ? "#c9cad4" : root.textOff
-                    implicitWidth: 54
-                    implicitHeight: 54
-                    enabled: app.canNext
-                    onClicked: app.next()
-                }
-                ToolButton {
-                    icon.source: "qrc:/icons/radio.svg"
-                    icon.width: 19
-                    icon.height: 19
-                    icon.color: app.autoRadio ? root.Material.accent : "#6a6b75"
-                    ToolTip.visible: hovered
-                    ToolTip.text: app.autoRadio ? "Roon Radio on — keeps playing after the queue"
-                                                : "Roon Radio off"
-                    onClicked: app.toggleRadio()
-                }
             }
         }
     }
@@ -2005,6 +2337,47 @@ ApplicationWindow {
     }
 
     BridgeWizard { id: bridgeWizard }
+
+    // ═══════════════════════ Action popup (Play Now, …) ════════════════════
+    // Roon's browse API hands out actions as one more list level; Roon's own
+    // app shows them as a menu where you clicked, and so do we. Exactly one
+    // of runAction/dismissActions answers each popup, from onClosed, so the
+    // worker always gets back to the list on screen.
+    Menu {
+        id: actionMenu
+        property string heading: ""
+        property string chosen: ""
+
+        onClosed: {
+            const key = chosen
+            chosen = ""
+            if (key !== "")
+                app.runAction(key)
+            else
+                app.dismissActions()
+        }
+
+        MenuItem {
+            text: actionMenu.heading
+            enabled: false
+            visible: actionMenu.heading !== ""
+            height: visible ? implicitHeight : 0
+        }
+        MenuSeparator {
+            visible: actionMenu.heading !== ""
+            height: visible ? implicitHeight : 0
+        }
+        Repeater {
+            model: actionModel
+
+            MenuItem {
+                required property string title
+                required property string itemKey
+                text: title
+                onTriggered: actionMenu.chosen = itemKey
+            }
+        }
+    }
 
     // ═════════════════════════ Connection overlay ══════════════════════════
     ColumnLayout {

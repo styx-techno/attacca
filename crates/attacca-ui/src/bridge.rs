@@ -53,13 +53,26 @@ pub mod qobject {
         #[qproperty(bool, track_favorite, cxx_name = "trackFavorite")]
         #[qproperty(bool, album_favorite, cxx_name = "albumFavorite")]
         #[qproperty(bool, has_album, cxx_name = "hasAlbum")]
+        /// Every zone for the zone picker, as JSON, in zoneList order:
+        /// [{name, state, nowPlaying, volume (or null), outputs}, …]
+        #[qproperty(QString, zone_details, cxx_name = "zoneDetails")]
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
-        /// clear its model. `in_search` marks the search hierarchy.
+        /// clear its model. `in_search` marks the search hierarchy;
+        /// `subtitle` and `image_key` describe the list itself (an album's
+        /// artist and cover, an artist's picture), empty when absent.
         #[qsignal]
         #[cxx_name = "browseReset"]
-        fn browse_reset(self: Pin<&mut App>, title: QString, level: i32, count: i32, in_search: bool);
+        fn browse_reset(
+            self: Pin<&mut App>,
+            title: QString,
+            level: i32,
+            count: i32,
+            in_search: bool,
+            subtitle: QString,
+            image_key: QString,
+        );
 
         /// A JSON array of items to append to the browse model:
         /// [{title, subtitle, imageKey, itemKey, hint}, …]
@@ -100,6 +113,18 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "historyLoaded"]
         fn history_loaded(self: Pin<&mut App>, json: QString);
+
+        /// Sidebar sections: titles of the browse root's items and of the
+        /// Library's items, each a JSON array of strings.
+        #[qsignal]
+        #[cxx_name = "navLoaded"]
+        fn nav_loaded(self: Pin<&mut App>, root_json: QString, library_json: QString);
+
+        /// An action list to show as a popup over the current list:
+        /// [{title, itemKey}, …]. Answer with runAction or dismissActions.
+        #[qsignal]
+        #[cxx_name = "actionsLoaded"]
+        fn actions_loaded(self: Pin<&mut App>, title: QString, actions_json: QString);
 
         /// Tags as a JSON array: [{id, name}, …]
         #[qsignal]
@@ -147,6 +172,25 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "browseBack"]
         fn browse_back(self: Pin<&mut Self>);
+
+        /// `path_json` is a JSON array of item titles from the browse root.
+        #[qinvokable]
+        #[cxx_name = "browsePath"]
+        fn browse_path(self: Pin<&mut Self>, path_json: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "runAction"]
+        fn run_action(self: Pin<&mut Self>, item_key: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "dismissActions"]
+        fn dismiss_actions(self: Pin<&mut Self>);
+
+        /// Play an item right away (Roon's "Play Now"), e.g. an album tile
+        /// or the album page's play button, without opening a popup.
+        #[qinvokable]
+        #[cxx_name = "playNow"]
+        fn play_now(self: Pin<&mut Self>, item_key: &QString);
 
         #[qinvokable]
         fn search(self: Pin<&mut Self>, text: &QString);
@@ -289,6 +333,7 @@ pub struct AppRust {
     track_favorite: bool,
     album_favorite: bool,
     has_album: bool,
+    zone_details: QString,
 }
 
 impl Default for AppRust {
@@ -323,6 +368,7 @@ impl Default for AppRust {
             track_favorite: false,
             album_favorite: false,
             has_album: false,
+            zone_details: QString::from("[]"),
         }
     }
 }
@@ -381,6 +427,25 @@ impl qobject::App {
 
     pub fn browse_back(self: Pin<&mut Self>) {
         self.send(Cmd::BrowseBack);
+    }
+
+    pub fn browse_path(self: Pin<&mut Self>, path_json: &QString) {
+        match serde_json::from_str::<Vec<String>>(&path_json.to_string()) {
+            Ok(path) => self.send(Cmd::BrowsePath(path)),
+            Err(e) => tracing::warn!("browsePath: bad path: {e}"),
+        }
+    }
+
+    pub fn run_action(self: Pin<&mut Self>, item_key: &QString) {
+        self.send(Cmd::RunAction(item_key.to_string()));
+    }
+
+    pub fn dismiss_actions(self: Pin<&mut Self>) {
+        self.send(Cmd::DismissActions);
+    }
+
+    pub fn play_now(self: Pin<&mut Self>, item_key: &QString) {
+        self.send(Cmd::PlayNow(item_key.to_string()));
     }
 
     pub fn search(self: Pin<&mut Self>, text: &QString) {
