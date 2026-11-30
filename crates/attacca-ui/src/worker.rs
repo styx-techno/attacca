@@ -33,6 +33,11 @@ pub enum Cmd {
     SetLoop(String),
     SetRadio(bool),
     RaiseWindow,
+    /// Opt in/out of features using Roon's internal protocol.
+    SetExperimental(bool),
+    QueueRemove(u64),
+    QueueMove { id: u64, anchor: u64, after: bool },
+    QueueClearUpcoming,
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -111,10 +116,12 @@ async fn main_loop(
     if mpris_server.is_some() {
         tracing::info!("MPRIS registered as org.mpris.MediaPlayer2.attacca");
     }
+    // The user's opt-in outlives reconnects (QML sends it once at start).
+    let mut experimental = false;
 
     loop {
         set_state(qt, "discovering");
-        let Some((host, port)) = prescan_cores().await.into_values().next() else {
+        let Some((core_id, (host, port))) = prescan_cores().await.into_iter().next() else {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             continue;
         };
@@ -142,7 +149,10 @@ async fn main_loop(
         });
 
         // Runs until the core connection drops, then we rediscover.
-        if let Err(e) = session(core, &mut events, &mut rx, qt, &mpris_server).await {
+        let broker = BrokerCtx::new(qt, &host, &core_id);
+        if let Err(e) =
+            session(core, &mut events, &mut rx, qt, &mpris_server, broker, &mut experimental).await
+        {
             tracing::warn!("session ended: {e}");
         }
     }
@@ -435,13 +445,86 @@ impl BrowseCtx {
     }
 }
 
+/// Experimental queue editing over Roon's internal protocol. Exists only
+/// while the user has opted in; dropping the editor closes its connection.
+struct BrokerCtx {
+    qt: CxxQtThread<App>,
+    target: Option<attacca_broker::Target>,
+    editor: Option<attacca_broker::Editor>,
+}
+
+fn set_edit_state(qt: &CxxQtThread<App>, state: &str, note: &str) {
+    let (state, note) = (state.to_owned(), note.to_owned());
+    push(qt, move |mut app| {
+        app.as_mut().set_queue_edit_state(QString::from(&state));
+        app.as_mut().set_queue_edit_note(QString::from(&note));
+    });
+}
+
+impl BrokerCtx {
+    fn new(qt: &CxxQtThread<App>, host: &str, core_id: &str) -> Self {
+        let target = attacca_broker::server_broker_id(core_id).map(|id| attacca_broker::Target {
+            host: host.to_owned(),
+            server_broker_id: id,
+            client_name: format!("Attacca {}", attacca_core::VERSION),
+        });
+        if target.is_none() {
+            tracing::warn!("core id {core_id:?} is not a UUID; experimental features unavailable");
+        }
+        Self {
+            qt: qt.clone(),
+            target,
+            editor: None,
+        }
+    }
+
+    fn set_enabled(&mut self, on: bool) {
+        if !on {
+            self.editor = None;
+            set_edit_state(&self.qt, "off", "");
+            return;
+        }
+        if self.editor.is_some() {
+            return;
+        }
+        let Some(target) = self.target.clone() else {
+            set_edit_state(&self.qt, "unavailable", "This Core's id could not be mapped.");
+            return;
+        };
+        let qt = self.qt.clone();
+        self.editor = Some(attacca_broker::Editor::spawn(target, move |ev| match ev {
+            attacca_broker::Event::Status(s) => match s {
+                attacca_broker::Status::Connecting => set_edit_state(&qt, "connecting", ""),
+                attacca_broker::Status::Ready => set_edit_state(&qt, "ready", ""),
+                attacca_broker::Status::Unavailable(why) => {
+                    set_edit_state(&qt, "unavailable", &why)
+                }
+            },
+            attacca_broker::Event::Failed(msg) => {
+                push(&qt, move |mut app| app.as_mut().toast(QString::from(&msg)));
+            }
+        }));
+    }
+
+    fn send(&self, op: attacca_broker::Op) {
+        match &self.editor {
+            Some(e) => e.send(op),
+            None => tracing::debug!("queue edit ignored: experimental features are off"),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn session(
     core: Core,
     events: &mut tokio::sync::broadcast::Receiver<RoonEvent>,
     rx: &mut UnboundedReceiver<Cmd>,
     qt: &CxxQtThread<App>,
     mpris_server: &Option<MprisServer>,
+    mut broker: BrokerCtx,
+    experimental: &mut bool,
 ) -> anyhow::Result<()> {
+    broker.set_enabled(*experimental);
     let transport = core.transport();
     let mut zone_rx = transport.subscribe_zones().await?;
 
@@ -615,6 +698,43 @@ async fn session(
                         Some(z) => transport.play_from_here(&z.zone_id, id).await,
                         None => Ok(()),
                     },
+                    Cmd::SetExperimental(on) => {
+                        *experimental = on;
+                        broker.set_enabled(on);
+                        Ok(())
+                    }
+                    Cmd::QueueRemove(id) => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::Remove {
+                                zone_id: z.zone_id.clone(),
+                                ids: vec![id],
+                            });
+                        }
+                        Ok(())
+                    }
+                    Cmd::QueueMove { id, anchor, after } => {
+                        if let Some(z) = zone {
+                            let to = if after {
+                                attacca_broker::Placement::After(anchor)
+                            } else {
+                                attacca_broker::Placement::Before(anchor)
+                            };
+                            broker.send(attacca_broker::Op::Move {
+                                zone_id: z.zone_id.clone(),
+                                ids: vec![id],
+                                to,
+                            });
+                        }
+                        Ok(())
+                    }
+                    Cmd::QueueClearUpcoming => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::ClearUpcoming {
+                                zone_id: z.zone_id.clone(),
+                            });
+                        }
+                        Ok(())
+                    }
                     Cmd::RaiseWindow => {
                         push(qt, |mut app| app.as_mut().raise_window());
                         Ok(())

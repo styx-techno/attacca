@@ -42,6 +42,11 @@ pub mod qobject {
         #[qproperty(bool, auto_radio, cxx_name = "autoRadio")]
         /// "loop" | "loop_one" | "disabled"
         #[qproperty(QString, loop_mode, cxx_name = "loopMode")]
+        /// Experimental queue editing over Roon's internal protocol:
+        /// "off" | "connecting" | "ready" | "unavailable"
+        #[qproperty(QString, queue_edit_state, cxx_name = "queueEditState")]
+        /// Why editing is unavailable (for the UI), else empty.
+        #[qproperty(QString, queue_edit_note, cxx_name = "queueEditNote")]
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
@@ -139,6 +144,25 @@ pub mod qobject {
         #[cxx_name = "toggleRadio"]
         fn toggle_radio(self: Pin<&mut Self>);
 
+        /// Opt in to (or out of) features that use Roon's internal protocol.
+        #[qinvokable]
+        #[cxx_name = "setExperimental"]
+        fn set_experimental(self: Pin<&mut Self>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "removeQueueItem"]
+        fn remove_queue_item(self: Pin<&mut Self>, queue_item_id: f64);
+
+        /// Move `queue_item_id` directly before or after `anchor_id`.
+        #[qinvokable]
+        #[cxx_name = "moveQueueItem"]
+        fn move_queue_item(self: Pin<&mut Self>, queue_item_id: f64, anchor_id: f64, after: bool);
+
+        /// Remove everything after the current track.
+        #[qinvokable]
+        #[cxx_name = "clearUpcoming"]
+        fn clear_upcoming(self: Pin<&mut Self>);
+
         #[qinvokable]
         #[cxx_name = "requestGroupInfo"]
         fn request_group_info(self: Pin<&mut Self>);
@@ -180,6 +204,8 @@ pub struct AppRust {
     shuffle: bool,
     auto_radio: bool,
     loop_mode: QString,
+    queue_edit_state: QString,
+    queue_edit_note: QString,
 }
 
 impl Default for AppRust {
@@ -208,6 +234,8 @@ impl Default for AppRust {
             shuffle: false,
             auto_radio: false,
             loop_mode: QString::from("disabled"),
+            queue_edit_state: QString::from("off"),
+            queue_edit_note: QString::default(),
         }
     }
 }
@@ -300,6 +328,26 @@ impl qobject::App {
     pub fn toggle_radio(self: Pin<&mut Self>) {
         let next = !*self.auto_radio();
         self.send(Cmd::SetRadio(next));
+    }
+
+    pub fn set_experimental(self: Pin<&mut Self>, on: bool) {
+        self.send(Cmd::SetExperimental(on));
+    }
+
+    pub fn remove_queue_item(self: Pin<&mut Self>, queue_item_id: f64) {
+        self.send(Cmd::QueueRemove(queue_item_id as u64));
+    }
+
+    pub fn move_queue_item(self: Pin<&mut Self>, queue_item_id: f64, anchor_id: f64, after: bool) {
+        self.send(Cmd::QueueMove {
+            id: queue_item_id as u64,
+            anchor: anchor_id as u64,
+            after,
+        });
+    }
+
+    pub fn clear_upcoming(self: Pin<&mut Self>) {
+        self.send(Cmd::QueueClearUpcoming);
     }
 
     pub fn request_group_info(self: Pin<&mut Self>) {

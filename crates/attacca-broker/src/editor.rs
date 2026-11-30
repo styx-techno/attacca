@@ -1,0 +1,157 @@
+//! A background task that owns at most one [`Session`] and runs queue edits
+//! on it, so UI code only sends requests and receives status.
+//!
+//! - Lazy: nothing connects until [`Editor::spawn`] is called (the user
+//!   opted in), and the probe runs once to decide whether to offer editing.
+//! - Short-lived: the session closes after [`IDLE`] without edits and is
+//!   reopened on the next one.
+//! - Fail-closed: an incompatible Core flips the status to `Unavailable` and
+//!   the editor stops connecting until it is re-created.
+
+use crate::queue::{self, Placement};
+use crate::session::{Error, Session};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// Close an unused session after this long.
+pub const IDLE: Duration = Duration::from_secs(90);
+/// Don't hammer a Core that just refused us.
+const RETRY_AFTER: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub host: String,
+    pub server_broker_id: [u8; 16],
+    pub client_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Op {
+    Remove { zone_id: String, ids: Vec<u64> },
+    Move { zone_id: String, ids: Vec<u64>, to: Placement },
+    ClearUpcoming { zone_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Probing the Core.
+    Connecting,
+    /// Edits are possible.
+    Ready,
+    /// This Core does not speak the protocol we know; edits stay off.
+    Unavailable(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Status(Status),
+    /// An edit failed; the message is meant for the user.
+    Failed(String),
+}
+
+/// Handle to the editor task. Dropping it stops the task and closes the
+/// connection.
+pub struct Editor {
+    tx: mpsc::UnboundedSender<Op>,
+}
+
+impl Editor {
+    pub fn spawn(target: Target, on_event: impl Fn(Event) + Send + 'static) -> Editor {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(run(target, rx, on_event));
+        Editor { tx }
+    }
+
+    pub fn send(&self, op: Op) {
+        let _ = self.tx.send(op);
+    }
+}
+
+async fn open(target: &Target) -> Result<Session, Error> {
+    let s = Session::connect(&target.host, target.server_broker_id, &target.client_name).await?;
+    let zones = queue::probe(&s).await?;
+    tracing::info!("broker: connected to {} ({zones} zone(s))", target.host);
+    Ok(s)
+}
+
+/// Whether a failure means "this Core is incompatible" rather than "try again".
+fn is_fatal(e: &Error) -> bool {
+    matches!(e, Error::Handshake(_) | Error::Unsupported(_) | Error::Protocol(_))
+}
+
+async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl Fn(Event)) {
+    on_event(Event::Status(Status::Connecting));
+    let mut session = match open(&target).await {
+        Ok(s) => {
+            on_event(Event::Status(Status::Ready));
+            Some(s)
+        }
+        Err(e) => {
+            tracing::warn!("broker: probe failed: {e}");
+            on_event(Event::Status(Status::Unavailable(e.to_string())));
+            if is_fatal(&e) {
+                // Drain and refuse: re-enabling creates a fresh editor.
+                while rx.recv().await.is_some() {}
+                return;
+            }
+            None
+        }
+    };
+    let mut last_fail: Option<tokio::time::Instant> = None;
+
+    loop {
+        let op = if session.is_some() {
+            match tokio::time::timeout(IDLE, rx.recv()).await {
+                Ok(op) => op,
+                Err(_) => {
+                    tracing::debug!("broker: idle, closing session");
+                    session = None;
+                    continue;
+                }
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some(op) = op else { return };
+
+        if session.as_ref().is_some_and(Session::is_closed) {
+            session = None;
+        }
+        if session.is_none() {
+            if last_fail.is_some_and(|t| t.elapsed() < RETRY_AFTER) {
+                on_event(Event::Failed("Roon Core not reachable for editing right now".into()));
+                continue;
+            }
+            match open(&target).await {
+                Ok(s) => {
+                    session = Some(s);
+                    on_event(Event::Status(Status::Ready));
+                }
+                Err(e) => {
+                    tracing::warn!("broker: reconnect failed: {e}");
+                    last_fail = Some(tokio::time::Instant::now());
+                    if is_fatal(&e) {
+                        on_event(Event::Status(Status::Unavailable(e.to_string())));
+                        while rx.recv().await.is_some() {}
+                        return;
+                    }
+                    on_event(Event::Failed(format!("Queue edit failed: {e}")));
+                    continue;
+                }
+            }
+        }
+        let Some(s) = session.as_ref() else { continue };
+
+        let res = match &op {
+            Op::Remove { zone_id, ids } => queue::remove(s, zone_id, ids).await,
+            Op::Move { zone_id, ids, to } => queue::move_items(s, zone_id, ids, *to).await,
+            Op::ClearUpcoming { zone_id } => queue::clear_upcoming(s, zone_id).await.map(|_| ()),
+        };
+        if let Err(e) = res {
+            tracing::warn!("broker: {op:?} failed: {e}");
+            on_event(Event::Failed(format!("Queue edit failed: {e}")));
+            // Start from a fresh session (and fresh handles) next time.
+            session = None;
+        }
+    }
+}

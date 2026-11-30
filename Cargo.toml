@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/attacca-core", "crates/attacca-cli", "crates/attacca-ui"]
+members = ["crates/attacca-core", "crates/attacca-broker", "crates/attacca-cli", "crates/attacca-ui"]
 exclude = ["vendor"]
 
 # Queue support (subscribe_queue/play_from_here) is not in the upstream
