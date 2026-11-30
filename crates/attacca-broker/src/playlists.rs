@@ -15,6 +15,8 @@ const API: &str = "Sooloos.Broker.Api";
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaylistInfo {
     pub oid: u64,
+    /// Stable id (hex of `PlaylistId`), usable across sessions.
+    pub id: String,
     pub name: String,
     pub item_count: Option<i64>,
     pub writable: bool,
@@ -51,8 +53,14 @@ fn info(g: &Graph, oid: u64) -> Option<PlaylistInfo> {
     let o = g.object(oid)?;
     let f = &o.fields;
     let read_only = f.get("IsReadOnly").and_then(Value::as_bool).unwrap_or(false);
+    let id = f
+        .get("PlaylistId")
+        .and_then(Value::as_bytes)
+        .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
+        .unwrap_or_default();
     Some(PlaylistInfo {
         oid,
+        id,
         name: f.get("Name").and_then(Value::as_str).unwrap_or("").to_owned(),
         item_count: f.get("ItemCount").and_then(Value::as_i64),
         writable: !read_only,
@@ -204,4 +212,14 @@ pub async fn delete(session: &Session, playlist: u64) -> Result<(), Error> {
 /// Look up a playlist's current name (diagnostics/safety checks).
 pub fn name_of(session: &Session, playlist: u64) -> Option<String> {
     session.with_graph(|g| info(g, playlist).map(|i| i.name))
+}
+
+/// Resolve a stable playlist id to this session's handle.
+pub async fn find(session: &Session, id: &str) -> Result<u64, Error> {
+    list(session)
+        .await?
+        .into_iter()
+        .find(|p| p.id == id)
+        .map(|p| p.oid)
+        .ok_or_else(|| Error::Unsupported("playlist not found".into()))
 }

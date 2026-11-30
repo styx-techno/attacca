@@ -9,6 +9,7 @@
 //!   the editor stops connecting until it is re-created.
 
 use crate::favorites;
+use crate::playlists;
 use crate::queue::{self, Placement};
 use crate::session::{Error, Session};
 use std::time::Duration;
@@ -42,6 +43,16 @@ pub enum Op {
         album: bool,
         on: bool,
     },
+    /// List writable playlists (answered with [`Event::Playlists`]).
+    ListPlaylists,
+    /// Save the zone's queue as a new playlist.
+    SaveQueue { zone_id: String, name: String },
+    /// Append the playing track (if still `expect_track_id`) to a playlist.
+    AddPlayingToPlaylist {
+        zone_id: String,
+        expect_track_id: i64,
+        playlist_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +78,10 @@ pub enum Event {
         album: bool,
         has_album: bool,
     },
+    /// Writable playlists as (stable id, name).
+    Playlists(Vec<(String, String)>),
+    /// An action succeeded; the message is meant for the user.
+    Done(String),
 }
 
 /// Handle to the editor task. Dropping it stops the task and closes the
@@ -170,6 +185,20 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
             Op::SetFavorite { zone_id, expect_track_id, album, on } => {
                 set_favorite(s, zone_id, *expect_track_id, *album, *on, &on_event).await
             }
+            Op::ListPlaylists => playlists::list(s).await.map(|v| {
+                on_event(Event::Playlists(
+                    v.into_iter()
+                        .filter(|p| p.writable && !p.id.is_empty())
+                        .map(|p| (p.id, p.name))
+                        .collect(),
+                ))
+            }),
+            Op::SaveQueue { zone_id, name } => playlists::save_queue(s, zone_id, name)
+                .await
+                .map(|_| on_event(Event::Done(format!("Saved queue as \"{name}\"")))),
+            Op::AddPlayingToPlaylist { zone_id, expect_track_id, playlist_id } => {
+                add_playing(s, zone_id, *expect_track_id, playlist_id, &on_event).await
+            }
         };
         if let Err(e) = res {
             tracing::warn!("broker: {op:?} failed: {e}");
@@ -177,7 +206,13 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                 // Nothing playing or not loaded: not worth a toast.
                 continue;
             }
-            let what = if matches!(op, Op::SetFavorite { .. }) { "Favorite" } else { "Queue edit" };
+            let what = match op {
+                Op::SetFavorite { .. } => "Favorite",
+                Op::ListPlaylists | Op::SaveQueue { .. } | Op::AddPlayingToPlaylist { .. } => {
+                    "Playlist"
+                }
+                _ => "Queue edit",
+            };
             on_event(Event::Failed(format!("{what} failed: {e}")));
             // Start from a fresh session (and fresh handles) next time.
             session = None;
@@ -220,4 +255,22 @@ async fn set_favorite(
     })
     .await;
     report_favorites(s, zone_id, on_event).await
+}
+
+async fn add_playing(
+    s: &Session,
+    zone_id: &str,
+    expect_track_id: i64,
+    playlist_id: &str,
+    on_event: &impl Fn(Event),
+) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if np.track_id != Some(expect_track_id) {
+        return Err(Error::Unsupported("the track changed; try again".into()));
+    }
+    let pl = playlists::find(s, playlist_id).await?;
+    let name = playlists::name_of(s, pl).unwrap_or_default();
+    playlists::add_track(s, pl, &np).await?;
+    on_event(Event::Done(format!("Added \"{}\" to \"{name}\"", np.title)));
+    Ok(())
 }

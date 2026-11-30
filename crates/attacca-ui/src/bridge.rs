@@ -84,6 +84,11 @@ pub mod qobject {
 
         /// Grouping candidates for the selected zone as a JSON array:
         /// [{outputId, name, zoneName, inCurrent, canGroup}, …]
+        /// Writable playlists as a JSON array: [{id, name}, …]
+        #[qsignal]
+        #[cxx_name = "playlistsLoaded"]
+        fn playlists_loaded(self: Pin<&mut App>, playlists_json: QString);
+
         #[qsignal]
         #[cxx_name = "groupInfo"]
         fn group_info(self: Pin<&mut App>, outputs_json: QString);
@@ -168,6 +173,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearUpcoming"]
         fn clear_upcoming(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "saveQueueAsPlaylist"]
+        fn save_queue_as_playlist(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "requestPlaylists"]
+        fn request_playlists(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "addPlayingToPlaylist"]
+        fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString);
 
         #[qinvokable]
         #[cxx_name = "toggleTrackFavorite"]
@@ -370,6 +387,21 @@ impl qobject::App {
 
     pub fn clear_upcoming(self: Pin<&mut Self>) {
         self.send(Cmd::QueueClearUpcoming);
+    }
+
+    pub fn save_queue_as_playlist(self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string().trim().to_owned();
+        if !name.is_empty() {
+            self.send(Cmd::SaveQueue(name));
+        }
+    }
+
+    pub fn request_playlists(self: Pin<&mut Self>) {
+        self.send(Cmd::ListPlaylists);
+    }
+
+    pub fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString) {
+        self.send(Cmd::AddPlayingToPlaylist(playlist_id.to_string()));
     }
 
     pub fn toggle_track_favorite(self: Pin<&mut Self>) {

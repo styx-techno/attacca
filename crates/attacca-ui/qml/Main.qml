@@ -143,6 +143,18 @@ ApplicationWindow {
                 queueModel.append(it)
         }
 
+        onPlaylistsLoaded: json => {
+            playlistModel.clear()
+            for (const p of JSON.parse(json))
+                playlistModel.append(p)
+            if (playlistModel.count > 0)
+                playlistMenu.open()
+            else {
+                toastLabel.text = "No editable playlists"
+                toastTimer.restart()
+            }
+        }
+
         onRaiseWindow: {
             root.show()
             root.raise()
@@ -167,6 +179,7 @@ ApplicationWindow {
     ListModel { id: browseModel }
     ListModel { id: queueModel }
     ListModel { id: groupModel }
+    ListModel { id: playlistModel }
     ListModel { id: navModel }
 
     // Sections Roon's own app has that its extension API does not expose. They
@@ -787,6 +800,14 @@ ApplicationWindow {
                                     } else {
                                         experimentalDialog.open()
                                     }
+                                }
+                            }
+                            MenuItem {
+                                text: "Save queue as playlist\u2026"
+                                enabled: root.canEditQueue && queueModel.count > 0
+                                onTriggered: {
+                                    playlistNameField.text = ""
+                                    savePlaylistDialog.open()
                                 }
                             }
                             MenuItem {
@@ -1454,6 +1475,27 @@ ApplicationWindow {
                         onClicked: app.toggleTrackFavorite()
                     }
                     Button {
+                        id: addToPlaylistButton
+                        flat: true
+                        text: "Add to playlist"
+                        icon.source: "qrc:/icons/playlist.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestPlaylists()
+
+                        Menu {
+                            id: playlistMenu
+                            y: addToPlaylistButton.height
+
+                            Repeater {
+                                model: playlistModel
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.addPlayingToPlaylist(model.id)
+                                }
+                            }
+                        }
+                    }
+                    Button {
                         flat: true
                         text: "Album"
                         visible: app.hasAlbum
@@ -1559,6 +1601,23 @@ ApplicationWindow {
 
     // ═══════════════════════════ Group zones dialog ════════════════════════
     Dialog {
+        id: savePlaylistDialog
+        modal: true
+        title: "Save queue as playlist"
+        anchors.centerIn: parent
+        width: Math.min(420, root.width - 48)
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onAccepted: app.saveQueueAsPlaylist(playlistNameField.text)
+
+        TextField {
+            id: playlistNameField
+            width: parent.width
+            placeholderText: "Playlist name"
+            onAccepted: savePlaylistDialog.accept()
+        }
+    }
+
+    Dialog {
         id: experimentalDialog
         modal: true
         title: "Experimental features"
@@ -1580,7 +1639,8 @@ ApplicationWindow {
                   + "A Roon update can break it at any time; Attacca then turns queue "
                   + "editing off by itself and everything else keeps working.\n\n"
                   + "When on: right-click a queue item to move or remove it, "
-                  + "and use the heart next to the playing track."
+                  + "use the heart next to the playing track, and save the queue "
+                  + "or the playing track to playlists."
         }
     }
 

@@ -39,6 +39,9 @@ pub enum Cmd {
     QueueMove { id: u64, anchor: u64, after: bool },
     QueueClearUpcoming,
     SetFavorite { album: bool, on: bool },
+    ListPlaylists,
+    SaveQueue(String),
+    AddPlayingToPlaylist(String),
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -524,7 +527,16 @@ impl BrokerCtx {
                     set_edit_state(&qt, "unavailable", &why)
                 }
             },
-            attacca_broker::Event::Failed(msg) => {
+            attacca_broker::Event::Playlists(list) => {
+                let json = serde_json::Value::Array(
+                    list.into_iter()
+                        .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                        .collect(),
+                )
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().playlists_loaded(QString::from(&json)));
+            }
+            attacca_broker::Event::Done(msg) | attacca_broker::Event::Failed(msg) => {
                 push(&qt, move |mut app| app.as_mut().toast(QString::from(&msg)));
             }
         }));
@@ -560,6 +572,20 @@ impl BrokerCtx {
                 on,
             }),
             _ => tracing::debug!("favorite click ignored: state not known yet"),
+        }
+    }
+
+    fn add_playing(&self, zone_id: &str, playlist_id: String) {
+        let shown = self.shown_track.lock().unwrap().clone();
+        match shown {
+            Some((z, track_id)) if z == zone_id => {
+                self.send(attacca_broker::Op::AddPlayingToPlaylist {
+                    zone_id: z,
+                    expect_track_id: track_id,
+                    playlist_id,
+                })
+            }
+            _ => tracing::debug!("add to playlist ignored: track not known yet"),
         }
     }
 
@@ -761,6 +787,25 @@ async fn session(
                         *experimental = on;
                         broker.set_enabled(on);
                         broker.now_playing_changed(zone);
+                        Ok(())
+                    }
+                    Cmd::ListPlaylists => {
+                        broker.send(attacca_broker::Op::ListPlaylists);
+                        Ok(())
+                    }
+                    Cmd::SaveQueue(name) => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::SaveQueue {
+                                zone_id: z.zone_id.clone(),
+                                name,
+                            });
+                        }
+                        Ok(())
+                    }
+                    Cmd::AddPlayingToPlaylist(id) => {
+                        if let Some(z) = zone {
+                            broker.add_playing(&z.zone_id, id);
+                        }
                         Ok(())
                     }
                     Cmd::SetFavorite { album, on } => {
