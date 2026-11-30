@@ -212,6 +212,16 @@ pub mod qobject {
         #[cxx_name = "requestSignalPath"]
         fn request_signal_path(self: Pin<&mut Self>);
 
+        /// Set a local title for the playing album.
+        #[qinvokable]
+        #[cxx_name = "renameAlbum"]
+        fn rename_album(self: Pin<&mut Self>, title: &QString);
+
+        /// Drop the local title edit of the playing album.
+        #[qinvokable]
+        #[cxx_name = "resetAlbumTitle"]
+        fn reset_album_title(self: Pin<&mut Self>);
+
         #[qinvokable]
         #[cxx_name = "requestHistory"]
         fn request_history(self: Pin<&mut Self>);
@@ -448,6 +458,17 @@ impl qobject::App {
 
     pub fn request_signal_path(self: Pin<&mut Self>) {
         self.send(Cmd::SignalPath);
+    }
+
+    pub fn rename_album(self: Pin<&mut Self>, title: &QString) {
+        let title = title.to_string().trim().to_owned();
+        if !title.is_empty() {
+            self.send(Cmd::RenameAlbum(Some(title)));
+        }
+    }
+
+    pub fn reset_album_title(self: Pin<&mut Self>) {
+        self.send(Cmd::RenameAlbum(None));
     }
 
     pub fn request_history(self: Pin<&mut Self>) {

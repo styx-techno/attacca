@@ -47,6 +47,8 @@ pub enum Cmd {
     History,
     ListTags,
     TagPlaying { id: String, album: bool },
+    /// `Some(title)` renames the playing album, `None` restores its title.
+    RenameAlbum(Option<String>),
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -665,6 +667,17 @@ impl BrokerCtx {
         }
     }
 
+    fn rename_album(&self, zone_id: &str, title: Option<String>) {
+        match self.shown_track_id(zone_id) {
+            Some(expect_track_id) => self.send(attacca_broker::Op::RenameAlbum {
+                zone_id: zone_id.to_owned(),
+                expect_track_id,
+                title,
+            }),
+            None => tracing::debug!("rename album ignored: track not known yet"),
+        }
+    }
+
     fn send(&self, op: attacca_broker::Op) {
         match &self.editor {
             Some(e) => e.send(op),
@@ -893,6 +906,12 @@ async fn session(
                     Cmd::SignalPath => {
                         if let Some(z) = zone {
                             broker.send(attacca_broker::Op::SignalPath { zone_id: z.zone_id.clone() });
+                        }
+                        Ok(())
+                    }
+                    Cmd::RenameAlbum(title) => {
+                        if let Some(z) = zone {
+                            broker.rename_album(&z.zone_id, title);
                         }
                         Ok(())
                     }

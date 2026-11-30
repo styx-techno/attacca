@@ -1646,6 +1646,30 @@ ApplicationWindow {
                         ToolTip.text: "Start Roon Radio from this track"
                         onClicked: startRadioDialog.open()
                     }
+                    ToolButton {
+                        id: albumMoreButton
+                        text: "\u22ef"
+                        visible: app.hasAlbum
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Album options"
+                        onClicked: albumMoreMenu.open()
+
+                        Menu {
+                            id: albumMoreMenu
+                            y: albumMoreButton.height
+                            MenuItem {
+                                text: "Rename album\u2026"
+                                onTriggered: {
+                                    albumTitleField.text = app.album
+                                    renameAlbumDialog.open()
+                                }
+                            }
+                            MenuItem {
+                                text: "Restore original title"
+                                onTriggered: app.resetAlbumTitle()
+                            }
+                        }
+                    }
                     Button {
                         flat: true
                         text: "Album"
@@ -1765,6 +1789,35 @@ ApplicationWindow {
             width: parent.width
             placeholderText: "Playlist name"
             onAccepted: savePlaylistDialog.accept()
+        }
+    }
+
+    Dialog {
+        id: renameAlbumDialog
+        modal: true
+        title: "Rename album"
+        anchors.centerIn: parent
+        width: Math.min(420, root.width - 48)
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onAccepted: app.renameAlbum(albumTitleField.text)
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            TextField {
+                id: albumTitleField
+                Layout.fillWidth: true
+                placeholderText: "Album title"
+                onAccepted: renameAlbumDialog.accept()
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: root.textDim
+                text: "Changes the title in your Roon library. \"Restore original title\" "
+                      + "in the same menu undoes it."
+            }
         }
     }
 
