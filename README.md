@@ -49,6 +49,11 @@ Attacca is honest about being a very capable client, not a 1:1 clone of the nati
   computer itself an endpoint. The app sets it up for you: zone menu →
   *Play to this computer…* (native installs only; the Flatpak sandbox
   cannot install a host service).
+  Since Roon Bridge moved to .NET 10 (build 1683, August 2026) it needs
+  **libicu** (e.g. `icu` on Arch, `libicu76`/`libicu74` on Debian/Ubuntu),
+  **OpenSSL 1.1.1+** and **glibc 2.27+** — on 32-bit ARM its installer
+  check demands **glibc 2.34+**. The setup runs Roon's own requirement check
+  first and names the missing library if one is absent.
 
 The package installs two binaries: **`attacca`** is the desktop app;
 **`attacca-cli`** is a diagnostic tool you will probably never need.
