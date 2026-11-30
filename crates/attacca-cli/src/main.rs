@@ -37,6 +37,11 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-pl-items PLAYLIST        List a playlist's items
     x-pl-remove PLAYLIST ID…   Remove items (by PlaylistItemId, the \"id\" column)
     x-pl-delete PLAYLIST       Delete a playlist named \"Attacca test...\" (test cleanup)
+    x-radio ZONE       List the tracks Roon Radio has lined up
+    x-radio-start ZONE [SEED_ZONE]
+                       Start Roon Radio from the track playing in SEED_ZONE
+                       (default ZONE). REPLACES the queue of ZONE
+    x-radio-now ZONE   Let Roon Radio take over now (Zone::AutoSwimNow)
     x-fav ZONE [-v | track|album on|off]
                        Show or set the favorite state of the playing track/album
 
@@ -397,6 +402,40 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     p.item_count.map_or("?".into(), |c| c.to_string())
                 );
             }
+        }
+        "x-radio" => {
+            let z = zone_id()?;
+            let v = attacca_broker::radio::upcoming(&session, &z).await?;
+            println!("{} upcoming radio track(s)", v.len());
+            for t in v {
+                println!("  {t}");
+            }
+        }
+        "x-radio-start" => {
+            // x-radio-start ZONE [SEED_ZONE]: seed with the track playing in
+            // SEED_ZONE (default: ZONE itself).
+            let z = zone_id()?;
+            let seed = match command.get(2) {
+                Some(f) => {
+                    let f = f.to_lowercase();
+                    zones
+                        .iter()
+                        .find(|(id, name)| name.to_lowercase().contains(&f) || id.starts_with(&f))
+                        .map(|(id, _)| id.clone())
+                        .ok_or_else(|| anyhow::anyhow!("no zone matching {f:?}"))?
+                }
+                None => z.clone(),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &seed).await?;
+            println!("starting radio in {z} from {:?}", np.title);
+            attacca_broker::radio::start_from_track(&session, &z, &np).await?;
+            println!("PlaySwim accepted");
+        }
+        "x-radio-now" => {
+            let z = zone_id()?;
+            attacca_broker::radio::auto_swim_now(&session, &z)?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            println!("AutoSwimNow sent");
         }
         "x-pl-save" => {
             let z = zone_id()?;

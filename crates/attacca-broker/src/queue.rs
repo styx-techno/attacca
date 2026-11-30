@@ -54,7 +54,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The zone object's handle for an official `zone_id`.
-fn find_zone(g: &Graph, zone_id: &str) -> Option<u64> {
+pub(crate) fn find_zone(g: &Graph, zone_id: &str) -> Option<u64> {
     let want = zone_id.to_ascii_lowercase();
     g.objects_of("Zone")
         .find(|z| {
