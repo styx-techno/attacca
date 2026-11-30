@@ -164,6 +164,18 @@ ApplicationWindow {
             signalPathPopup.open()
         }
 
+        onHistoryLoaded: json => {
+            historyModel.clear()
+            for (const h of JSON.parse(json))
+                historyModel.append({
+                    title: h.title,
+                    detail: [h.artist, h.album].filter(x => x).join(" \u00b7 "),
+                    when: h.playedAt ? root.playedWhen(h.playedAt) : "",
+                    fromRadio: h.fromRadio
+                })
+            historyDialog.open()
+        }
+
         onTagsLoaded: json => {
             tagModel.clear()
             for (const t of JSON.parse(json))
@@ -203,6 +215,16 @@ ApplicationWindow {
     ListModel { id: playlistModel }
     ListModel { id: tagModel }
     ListModel { id: signalPathModel }
+    ListModel { id: historyModel }
+
+    // "18:37" for today, otherwise "30.11. 18:37" in the user's locale.
+    function playedWhen(ms) {
+        const d = new Date(ms)
+        const time = d.toLocaleTimeString(Qt.locale(), "HH:mm")
+        if (d.toDateString() === new Date().toDateString())
+            return time
+        return d.toLocaleDateString(Qt.locale(), "dd.MM.") + " " + time
+    }
 
     function qualityColor(q) {
         // Roon's colours: purple lossless/enhanced, green high, yellow low.
@@ -845,6 +867,11 @@ ApplicationWindow {
                                 text: "Clear upcoming"
                                 enabled: root.canEditQueue && queueModel.count > 1
                                 onTriggered: app.clearUpcoming()
+                            }
+                            MenuItem {
+                                text: "Recently played\u2026"
+                                enabled: root.canEditQueue
+                                onTriggered: app.requestHistory()
                             }
                         }
                     }
@@ -1742,6 +1769,56 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: historyDialog
+        modal: true
+        title: "Recently played"
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 48)
+        height: Math.min(560, root.height - 48)
+        standardButtons: Dialog.Close
+
+        ListView {
+            anchors.fill: parent
+            clip: true
+            model: historyModel
+            ScrollBar.vertical: ScrollBar {}
+            delegate: RowLayout {
+                width: ListView.view.width
+                height: 48
+                spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        Layout.fillWidth: true
+                        text: model.title
+                        elide: Text.ElideRight
+                        color: "#e6e7ee"
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: model.detail + (model.fromRadio ? "  \u00b7 Roon Radio" : "")
+                        elide: Text.ElideRight
+                        font.pixelSize: 12
+                        color: root.textDim
+                    }
+                }
+                Label {
+                    text: model.when
+                    font.pixelSize: 12
+                    color: root.textDim
+                }
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: historyModel.count === 0
+                text: "No plays yet"
+                color: root.textDim
+            }
+        }
+    }
+
+    Dialog {
         id: startRadioDialog
         modal: true
         title: "Start Roon Radio"
@@ -1782,7 +1859,8 @@ ApplicationWindow {
                   + "When on: right-click a queue item to move or remove it, "
                   + "use the heart next to the playing track, save the queue "
                   + "or the playing track to playlists, tag it, start "
-                  + "Roon Radio from it, and see its signal path."
+                  + "Roon Radio from it, and see its signal path. "
+                  + "\"Recently played\" in this menu shows your play history."
         }
     }
 

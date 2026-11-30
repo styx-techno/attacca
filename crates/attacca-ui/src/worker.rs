@@ -44,6 +44,7 @@ pub enum Cmd {
     AddPlayingToPlaylist(String),
     StartRadio,
     SignalPath,
+    History,
     ListTags,
     TagPlaying { id: String, album: bool },
 }
@@ -554,6 +555,24 @@ impl BrokerCtx {
                 .to_string();
                 push(&qt, move |mut app| app.as_mut().signal_path_loaded(QString::from(&json)));
             }
+            attacca_broker::Event::History(list) => {
+                let json = serde_json::Value::Array(
+                    list.into_iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "title": h.title,
+                                "artist": h.artist,
+                                "album": h.album,
+                                "playedAt": h.played_at_ms,
+                                "secondsPlayed": h.seconds_played,
+                                "fromRadio": h.from_radio,
+                            })
+                        })
+                        .collect(),
+                )
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().history_loaded(QString::from(&json)));
+            }
             attacca_broker::Event::Tags(list) => {
                 let json = serde_json::Value::Array(
                     list.into_iter()
@@ -875,6 +894,10 @@ async fn session(
                         if let Some(z) = zone {
                             broker.send(attacca_broker::Op::SignalPath { zone_id: z.zone_id.clone() });
                         }
+                        Ok(())
+                    }
+                    Cmd::History => {
+                        broker.send(attacca_broker::Op::History { max: 50 });
                         Ok(())
                     }
                     Cmd::ListTags => {
