@@ -39,6 +39,11 @@ ApplicationWindow {
     property bool experimentalQueue: false
     readonly property bool canEditQueue: app.queueEditState === "ready"
     property bool npOpen: false
+    // Sidebar entry the user last opened, as a JSON path of browse titles.
+    // Roon reopens where you left off; so do we (Albums on first start).
+    property string lastNav: '["Library","Albums"]'
+    property bool navRestored: false
+    property var rootSections: []
 
     // At the browse root the sidebar already lists every section, so repeating
     // it in the content area is pure duplication — show a prompt instead.
@@ -51,6 +56,23 @@ ApplicationWindow {
         property alias windowHeight: root.height
         property alias queueOpen: root.queueOpen
         property alias experimentalQueue: root.experimentalQueue
+        property alias lastNav: root.lastNav
+    }
+
+    // A reconnect starts again at the browse root; reopen the last section.
+    Connections {
+        target: app
+        function onConnectionStateChanged() {
+            if (app.connectionState !== "connected")
+                root.navRestored = false
+        }
+    }
+
+    function openNav(pathJson) {
+        root.activeNav = pathJson
+        root.lastNav = pathJson
+        root.npOpen = false
+        app.browsePath(pathJson)
     }
 
     Shortcut {
@@ -101,8 +123,14 @@ ApplicationWindow {
             root.browseLevel = level
             root.browseCount = count
             root.inSearch = isSearch
-            if (level === 0 && !isSearch)
+            if (level === 0 && !isSearch) {
                 root.activeNav = ""
+                if (!root.navRestored) {
+                    root.navRestored = true
+                    if (root.lastNav !== "")
+                        root.openNav(root.lastNav)
+                }
+            }
         }
 
         onBrowseItems: json => {
@@ -110,16 +138,6 @@ ApplicationWindow {
             const firstBatch = browseModel.count === 0
             for (const it of items)
                 browseModel.append(it)
-
-            // The browse root IS Roon's own top-level menu, so the sidebar is
-            // populated from it rather than from a hardcoded list that would
-            // drift from whatever the core actually offers.
-            if (root.browseLevel === 0 && !root.inSearch && firstBatch) {
-                navModel.clear()
-                for (const it of items)
-                    if (it.itemKey !== "")
-                        navModel.append(it)
-            }
 
             if (firstBatch && items.length > 0) {
                 let withArt = 0
@@ -129,6 +147,43 @@ ApplicationWindow {
                 root.gridMode = app.imageBase.toString() !== ""
                         && withArt / items.length >= 0.5
             }
+        }
+
+        // The sidebar is built from what the core actually offers, laid out
+        // the way Roon's desktop app does: the services and radio first, then
+        // "My Library" opened up (Albums, Artists, …) with Playlists, and
+        // Roon's Settings in the menu instead of the list.
+        onNavLoaded: (rootJson, libraryJson) => {
+            const top = JSON.parse(rootJson)
+            const lib = JSON.parse(libraryJson)
+            root.rootSections = top
+            const skip = t => ["library", "settings", "search", "playlists"]
+                              .indexOf(t.toLowerCase()) >= 0
+            navModel.clear()
+            for (const t of top)
+                if (!skip(t))
+                    navModel.append({ header: false, title: t, path: JSON.stringify([t]) })
+            if (lib.length > 0 || top.indexOf("Playlists") >= 0)
+                navModel.append({ header: true, title: "My Library", path: "" })
+            const libPath = top.find(t => t.toLowerCase() === "library") || "Library"
+            for (const t of lib)
+                if (t.toLowerCase() !== "search")
+                    navModel.append({ header: false, title: t, path: JSON.stringify([libPath, t]) })
+            for (const t of top)
+                if (t.toLowerCase() === "playlists")
+                    navModel.append({ header: false, title: t, path: JSON.stringify([t]) })
+        }
+
+        onActionsLoaded: (title, json) => {
+            actionModel.clear()
+            for (const a of JSON.parse(json))
+                actionModel.append(a)
+            actionMenu.heading = title
+            actionMenu.chosen = ""
+            if (actionModel.count > 0)
+                actionMenu.popup()
+            else
+                app.dismissActions()
         }
 
         onToast: message => {
@@ -215,6 +270,7 @@ ApplicationWindow {
     ListModel { id: playlistModel }
     ListModel { id: tagModel }
     ListModel { id: signalPathModel }
+    ListModel { id: actionModel }
     ListModel { id: historyModel }
 
     // "18:37" for today, otherwise "30.11. 18:37" in the user's locale.
@@ -235,28 +291,6 @@ ApplicationWindow {
     }
     ListModel { id: navModel }
 
-    // Sections Roon's own app has that its extension API does not expose. They
-    // are shown rather than hidden so the absence reads as a documented limit
-    // instead of a missing feature.
-    ListModel {
-        id: lockedNavModel
-        ListElement {
-            title: "Home"
-            icon: "qrc:/icons/home.svg"
-            why: "Roon's home screen — Daily Mixes and recommendations — is not exposed to extensions."
-        }
-        ListElement {
-            title: "Discover"
-            icon: "qrc:/icons/album.svg"
-            why: "Discover is not exposed to extensions by Roon's API."
-        }
-        ListElement {
-            title: "Settings"
-            icon: "qrc:/icons/settings.svg"
-            why: "Roon's settings, DSP engine and signal path are not reachable through the extension API."
-        }
-    }
-
     function fmt(s) {
         s = Math.max(0, Math.round(s))
         var m = Math.floor(s / 60)
@@ -275,20 +309,15 @@ ApplicationWindow {
             app.loadMore()
     }
 
-    // Roon's own browse root already offers some of the sections we list as
-    // unavailable (Settings, notably, exists as a limited hierarchy). Showing
-    // both a working and a locked copy reads as a bug, so the locked entry
-    // yields. Touching navModel.count keeps this binding live.
-    function navHas(title) {
-        for (let i = 0; i < navModel.count; i++)
-            if (navModel.get(i).title === title)
-                return true
-        return false
+    function rootHas(title) {
+        return root.rootSections.indexOf(title) >= 0
     }
 
     function navIcon(title) {
         const t = title.toLowerCase()
-        if (t.indexOf("artist") >= 0) return "qrc:/icons/artist.svg"
+        if (t.indexOf("artist") >= 0 || t.indexOf("composer") >= 0) return "qrc:/icons/artist.svg"
+        if (t.indexOf("track") >= 0) return "qrc:/icons/note.svg"
+        if (t.indexOf("tag") >= 0) return "qrc:/icons/tag.svg"
         if (t.indexOf("album") >= 0) return "qrc:/icons/album.svg"
         if (t.indexOf("playlist") >= 0) return "qrc:/icons/playlist.svg"
         if (t.indexOf("radio") >= 0) return "qrc:/icons/radio.svg"
@@ -346,26 +375,86 @@ ApplicationWindow {
                 anchors.rightMargin: 1
                 spacing: 0
 
-                // Wordmark + which core we are attached to
-                ColumnLayout {
+                // Menu button, wordmark and core, where Roon keeps its
+                // hamburger menu and the name of the core you are on.
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 18
-                    Layout.bottomMargin: 10
-                    spacing: 1
+                    Layout.margins: 10
+                    Layout.bottomMargin: 8
+                    spacing: 6
 
-                    Label {
-                        text: "Attacca"
-                        font.pixelSize: 19
-                        font.bold: true
-                        font.letterSpacing: 0.5
+                    ToolButton {
+                        id: mainMenuButton
+                        text: "\u2630"
+                        font.pixelSize: 18
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Menu"
+                        onClicked: mainMenu.open()
+
+                        Menu {
+                            id: mainMenu
+                            y: mainMenuButton.height
+
+                            MenuItem {
+                                text: "Play to this computer\u2026"
+                                onTriggered: bridgeWizard.open()
+                            }
+                            MenuItem {
+                                text: "Group zones\u2026"
+                                onTriggered: app.requestGroupInfo()
+                            }
+                            MenuItem {
+                                text: "Recently played\u2026"
+                                enabled: root.canEditQueue
+                                onTriggered: app.requestHistory()
+                            }
+                            MenuItem {
+                                text: "Roon settings"
+                                visible: root.rootHas("Settings")
+                                height: visible ? implicitHeight : 0
+                                // Not remembered as the last section: the
+                                // app should never reopen into settings.
+                                onTriggered: {
+                                    root.activeNav = ""
+                                    root.npOpen = false
+                                    app.browsePath(JSON.stringify(["Settings"]))
+                                }
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                text: "Experimental features"
+                                checkable: true
+                                checked: root.experimentalQueue
+                                onTriggered: {
+                                    if (root.experimentalQueue) {
+                                        root.experimentalQueue = false
+                                        app.setExperimental(false)
+                                    } else {
+                                        experimentalDialog.open()
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Label {
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: app.coreName
-                        font.pixelSize: 11
-                        color: root.textDim
-                        elide: Text.ElideRight
-                        visible: text !== ""
+                        spacing: 0
+
+                        Label {
+                            text: "Attacca"
+                            font.pixelSize: 17
+                            font.bold: true
+                            font.letterSpacing: 0.5
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: app.coreName
+                            font.pixelSize: 11
+                            color: root.textDim
+                            elide: Text.ElideRight
+                            visible: text !== ""
+                        }
                     }
                 }
 
@@ -379,14 +468,17 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {}
 
                     delegate: ItemDelegate {
+                        id: navRow
+                        required property bool header
+                        required property string title
+                        required property string path
+                        readonly property bool active: !header && root.activeNav === path
+
                         width: nav.width
-                        height: 38
-                        highlighted: root.activeNav === model.title
-                        onClicked: {
-                            root.activeNav = model.title
-                            root.npOpen = false
-                            app.browseInto(model.itemKey)
-                        }
+                        height: header ? 40 : 36
+                        enabled: !header
+                        highlighted: active
+                        onClicked: root.openNav(path)
 
                         // Roon marks the active section with a bar down the
                         // leading edge rather than a filled row.
@@ -394,77 +486,42 @@ ApplicationWindow {
                             anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
                             width: 3
                             color: root.Material.accent
-                            visible: root.activeNav === model.title
+                            visible: navRow.active
                         }
 
-                        contentItem: RowLayout {
-                            spacing: 12
-
-                            Image {
-                                source: root.navIcon(model.title)
-                                sourceSize.width: 17
-                                sourceSize.height: 17
-                                opacity: root.activeNav === model.title ? 0.95 : 0.5
-                            }
+                        contentItem: Item {
+                            // Section heading, small caps like Roon's
+                            // "MY LIBRARY".
                             Label {
-                                Layout.fillWidth: true
-                                text: model.title
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                                color: root.activeNav === model.title ? "#f0f0f5" : "#b9bac4"
+                                anchors.left: parent.left
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 4
+                                visible: navRow.header
+                                text: navRow.title.toUpperCase()
+                                font.pixelSize: 11
+                                font.bold: true
+                                font.letterSpacing: 1.2
+                                color: root.textDim
                             }
-                        }
-                    }
-                }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    height: 1
-                    color: root.lineColor
-                    visible: navModel.count > 0
-                }
+                            RowLayout {
+                                anchors.fill: parent
+                                spacing: 12
+                                visible: !navRow.header
 
-                Repeater {
-                    model: lockedNavModel
-
-                    ItemDelegate {
-                        Layout.fillWidth: true
-                        visible: !root.navHas(model.title)
-                        height: visible ? 36 : 0
-                        enabled: false
-                        opacity: 1.0
-                        hoverEnabled: true
-
-                        // enabled:false kills hover, so the explanation rides
-                        // on a HoverHandler instead of the delegate.
-                        HoverHandler { id: lockHover; enabled: true }
-                        ToolTip.visible: lockHover.hovered
-                        ToolTip.text: model.why
-                        ToolTip.delay: 300
-
-                        contentItem: RowLayout {
-                            spacing: 12
-
-                            Image {
-                                source: model.icon
-                                sourceSize.width: 17
-                                sourceSize.height: 17
-                                opacity: 0.22
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: model.title
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                                color: root.textOff
-                            }
-                            Image {
-                                source: "qrc:/icons/lock.svg"
-                                sourceSize.width: 12
-                                sourceSize.height: 12
-                                opacity: 0.28
+                                Image {
+                                    source: root.navIcon(navRow.title)
+                                    sourceSize.width: 17
+                                    sourceSize.height: 17
+                                    opacity: navRow.active ? 0.95 : 0.5
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: navRow.title
+                                    font.pixelSize: 13
+                                    elide: Text.ElideRight
+                                    color: navRow.active ? "#f0f0f5" : "#b9bac4"
+                                }
                             }
                         }
                     }
@@ -509,15 +566,6 @@ ApplicationWindow {
                             ToolTip.text: "Back"
                             onClicked: (root.inSearch && root.browseLevel === 0)
                                        ? app.browseHome() : app.browseBack()
-                        }
-                        ToolButton {
-                            icon.source: "qrc:/icons/home.svg"
-                            icon.width: 18
-                            icon.height: 18
-                            icon.color: "#c9cad4"
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Library root"
-                            onClicked: app.browseHome()
                         }
 
                         Label {
@@ -583,7 +631,7 @@ ApplicationWindow {
                         }
                         Label {
                             Layout.alignment: Qt.AlignHCenter
-                            text: "Choose a section to browse"
+                            text: "Choose a section in the sidebar"
                             font.pixelSize: 15
                             color: root.textDim
                         }
@@ -842,19 +890,6 @@ ApplicationWindow {
                             id: queueOptionsMenu
                             y: queueMenuButton.height
 
-                            MenuItem {
-                                text: "Experimental features"
-                                checkable: true
-                                checked: root.experimentalQueue
-                                onTriggered: {
-                                    if (root.experimentalQueue) {
-                                        root.experimentalQueue = false
-                                        app.setExperimental(false)
-                                    } else {
-                                        experimentalDialog.open()
-                                    }
-                                }
-                            }
                             MenuItem {
                                 text: "Save queue as playlist\u2026"
                                 enabled: root.canEditQueue && queueModel.count > 0
@@ -2005,6 +2040,47 @@ ApplicationWindow {
     }
 
     BridgeWizard { id: bridgeWizard }
+
+    // ═══════════════════════ Action popup (Play Now, …) ════════════════════
+    // Roon's browse API hands out actions as one more list level; Roon's own
+    // app shows them as a menu where you clicked, and so do we. Exactly one
+    // of runAction/dismissActions answers each popup, from onClosed, so the
+    // worker always gets back to the list on screen.
+    Menu {
+        id: actionMenu
+        property string heading: ""
+        property string chosen: ""
+
+        onClosed: {
+            const key = chosen
+            chosen = ""
+            if (key !== "")
+                app.runAction(key)
+            else
+                app.dismissActions()
+        }
+
+        MenuItem {
+            text: actionMenu.heading
+            enabled: false
+            visible: actionMenu.heading !== ""
+            height: visible ? implicitHeight : 0
+        }
+        MenuSeparator {
+            visible: actionMenu.heading !== ""
+            height: visible ? implicitHeight : 0
+        }
+        Repeater {
+            model: actionModel
+
+            MenuItem {
+                required property string title
+                required property string itemKey
+                text: title
+                onTriggered: actionMenu.chosen = itemKey
+            }
+        }
+    }
 
     // ═════════════════════════ Connection overlay ══════════════════════════
     ColumnLayout {

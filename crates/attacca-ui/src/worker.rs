@@ -49,6 +49,13 @@ pub enum Cmd {
     TagPlaying { id: String, album: bool },
     /// `Some(title)` renames the playing album, `None` restores its title.
     RenameAlbum(Option<String>),
+    /// Navigate from the browse root through items with these titles, e.g.
+    /// ["Library", "Albums"]; only the final list reaches the UI.
+    BrowsePath(Vec<String>),
+    /// Run an item of the open action popup (Play Now, Queue, …).
+    RunAction(String),
+    /// The action popup closed without a choice.
+    DismissActions,
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -345,7 +352,18 @@ struct BrowseCtx {
     hierarchy: String,
     count: u32,
     loaded: u32,
+    /// Level of the list the UI is showing.
+    level: u32,
+    /// Set while an action list (Play Now, Queue, …) is open as a popup:
+    /// the shown list's (count, loaded, level), restored when it closes.
+    /// Roon puts action lists on the browse stack like any other list; the
+    /// desktop app shows them as a menu over the list instead, so do we.
+    saved: Option<(u32, u32, u32)>,
 }
+
+/// Separate browse session for the sidebar, so reading the library's
+/// sections never disturbs what the main view shows.
+const NAV_SESSION: &str = "attacca-nav";
 
 impl BrowseCtx {
     /// Apply a browse() result: new list → reset UI model and load page one;
@@ -356,6 +374,11 @@ impl BrowseCtx {
                 let Some(list) = result.list else {
                     return Ok(());
                 };
+                if list.hint.as_deref() == Some("action_list") {
+                    return self.open_actions(qt, &list.title, list.level).await;
+                }
+                self.saved = None;
+                self.level = list.level;
                 self.count = list.count;
                 self.loaded = 0;
                 tracing::info!(
@@ -441,7 +464,246 @@ impl BrowseCtx {
         push(qt, |mut app| app.as_mut().set_browse_busy(false));
     }
 
+    /// Load an action list and hand it to the UI as a popup; the list the
+    /// user was looking at stays on screen untouched.
+    async fn open_actions(
+        &mut self,
+        qt: &CxxQtThread<App>,
+        title: &str,
+        level: u32,
+    ) -> anyhow::Result<()> {
+        if self.saved.is_none() {
+            self.saved = Some((self.count, self.loaded, self.level));
+        }
+        tracing::info!("browse: action list \"{title}\" (level {level})");
+        let result = self
+            .svc
+            .load(LoadOptions {
+                hierarchy: Some(self.hierarchy.clone()),
+                offset: Some(0),
+                count: Some(50),
+                ..Default::default()
+            })
+            .await?;
+        let json = serde_json::Value::Array(
+            result
+                .items
+                .iter()
+                .filter(|it| it.item_key.is_some())
+                .map(|it| {
+                    serde_json::json!({
+                        "title": it.title,
+                        "itemKey": it.item_key.clone().unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        )
+        .to_string();
+        let title = title.to_owned();
+        push(qt, move |mut app| {
+            app.as_mut().actions_loaded(QString::from(&title), QString::from(&json));
+        });
+        Ok(())
+    }
+
+    /// Close an open action popup: pop the browse stack back to the list
+    /// the UI shows. Roon may or may not have popped by itself after an
+    /// action ran, so measure the current level instead of assuming.
+    async fn leave_actions(&mut self, zone_id: Option<String>) {
+        let Some((count, loaded, level)) = self.saved.take() else {
+            return;
+        };
+        let current = self
+            .svc
+            .load(LoadOptions {
+                hierarchy: Some(self.hierarchy.clone()),
+                offset: Some(0),
+                count: Some(1),
+                ..Default::default()
+            })
+            .await
+            .ok()
+            .and_then(|r| r.list)
+            .map(|l| l.level);
+        let pops = current.map_or(1, |c| c.saturating_sub(level));
+        if pops > 0 {
+            let opts = BrowseOptions {
+                hierarchy: Some(self.hierarchy.clone()),
+                pop_levels: Some(pops),
+                zone_or_output_id: zone_id,
+                ..Default::default()
+            };
+            if let Err(e) = self.svc.browse(opts).await {
+                tracing::warn!("leaving action list failed: {e}");
+            }
+        }
+        self.count = count;
+        self.loaded = loaded;
+        self.level = level;
+    }
+
+    /// Run one entry of the action popup, then return to the shown list.
+    async fn run_action(&mut self, qt: &CxxQtThread<App>, key: String, zone_id: Option<String>) {
+        if self.saved.is_none() {
+            return;
+        }
+        push(qt, |mut app| app.as_mut().set_browse_busy(true));
+        let opts = BrowseOptions {
+            hierarchy: Some(self.hierarchy.clone()),
+            item_key: Some(key),
+            zone_or_output_id: zone_id.clone(),
+            ..Default::default()
+        };
+        match self.svc.browse(opts).await {
+            Ok(result) => {
+                let list_hint = result.list.as_ref().and_then(|l| l.hint.clone());
+                match result.action.as_str() {
+                    // A nested action list (rare): show it as the next popup.
+                    "list" if list_hint.as_deref() == Some("action_list") => {
+                        if let Err(e) = self.apply(qt, result).await {
+                            tracing::warn!("nested action list failed: {e}");
+                        }
+                        push(qt, |mut app| app.as_mut().set_browse_busy(false));
+                        return;
+                    }
+                    // The action led somewhere new: show it like a navigation.
+                    "list" => {
+                        self.saved = None;
+                        if let Err(e) = self.apply(qt, result).await {
+                            tracing::warn!("action result failed: {e}");
+                        }
+                        push(qt, |mut app| app.as_mut().set_browse_busy(false));
+                        return;
+                    }
+                    _ => {
+                        if let Err(e) = self.apply(qt, result).await {
+                            tracing::warn!("action result failed: {e}");
+                        }
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("action failed: {e}"),
+        }
+        self.leave_actions(zone_id).await;
+        push(qt, |mut app| app.as_mut().set_browse_busy(false));
+    }
+
+    /// Walk from the root through items titled `path`; show only the end.
+    async fn go_path(&mut self, qt: &CxxQtThread<App>, path: Vec<String>, zone_id: Option<String>) {
+        push(qt, |mut app| app.as_mut().set_browse_busy(true));
+        self.hierarchy = "browse".to_owned();
+        self.saved = None;
+        let walked: anyhow::Result<BrowseResult> = async {
+            let mut result = self
+                .svc
+                .browse(BrowseOptions {
+                    hierarchy: Some("browse".into()),
+                    pop_all: Some(true),
+                    zone_or_output_id: zone_id.clone(),
+                    ..Default::default()
+                })
+                .await?;
+            for title in &path {
+                let page = self
+                    .svc
+                    .load(LoadOptions {
+                        hierarchy: Some("browse".into()),
+                        offset: Some(0),
+                        count: Some(200),
+                        ..Default::default()
+                    })
+                    .await?;
+                let key = page
+                    .items
+                    .iter()
+                    .find(|it| &it.title == title)
+                    .and_then(|it| it.item_key.clone())
+                    .ok_or_else(|| anyhow::anyhow!("no \"{title}\" in this list"))?;
+                result = self
+                    .svc
+                    .browse(BrowseOptions {
+                        hierarchy: Some("browse".into()),
+                        item_key: Some(key),
+                        zone_or_output_id: zone_id.clone(),
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+            Ok(result)
+        }
+        .await;
+        push(qt, |mut app| app.as_mut().set_browse_busy(false));
+        match walked {
+            Ok(result) => {
+                if let Err(e) = self.apply(qt, result).await {
+                    tracing::warn!("browse path apply failed: {e}");
+                }
+            }
+            Err(e) => {
+                tracing::warn!("browse path {path:?} failed: {e}");
+                self.home(qt, zone_id).await;
+            }
+        }
+    }
+
+    /// Read the root sections and the Library's sections for the sidebar,
+    /// in a browse session of their own.
+    async fn load_nav(&self, qt: &CxxQtThread<App>, zone_id: Option<String>) -> anyhow::Result<()> {
+        let session = Some(NAV_SESSION.to_owned());
+        let load = |session: Option<String>| LoadOptions {
+            hierarchy: Some("browse".into()),
+            multi_session_key: session,
+            offset: Some(0),
+            count: Some(100),
+            ..Default::default()
+        };
+        self.svc
+            .browse(BrowseOptions {
+                hierarchy: Some("browse".into()),
+                multi_session_key: session.clone(),
+                pop_all: Some(true),
+                zone_or_output_id: zone_id.clone(),
+                ..Default::default()
+            })
+            .await?;
+        let root = self.svc.load(load(session.clone())).await?.items;
+        let mut library = Vec::new();
+        if let Some(key) = root
+            .iter()
+            .find(|it| it.title.eq_ignore_ascii_case("library"))
+            .and_then(|it| it.item_key.clone())
+        {
+            self.svc
+                .browse(BrowseOptions {
+                    hierarchy: Some("browse".into()),
+                    multi_session_key: session.clone(),
+                    item_key: Some(key),
+                    zone_or_output_id: zone_id,
+                    ..Default::default()
+                })
+                .await?;
+            library = self.svc.load(load(session)).await?.items;
+        }
+        let titles = |items: &[attacca_core::BrowseItem]| {
+            serde_json::Value::Array(
+                items
+                    .iter()
+                    .filter(|it| it.item_key.is_some())
+                    .map(|it| serde_json::Value::String(it.title.clone()))
+                    .collect(),
+            )
+            .to_string()
+        };
+        let (root, library) = (titles(&root), titles(&library));
+        tracing::info!("nav: root {root}, library {library}");
+        push(qt, move |mut app| {
+            app.as_mut().nav_loaded(QString::from(&root), QString::from(&library));
+        });
+        Ok(())
+    }
+
     async fn home(&mut self, qt: &CxxQtThread<App>, zone_id: Option<String>) {
+        self.saved = None;
         self.hierarchy = "browse".to_owned();
         self.go(
             qt,
@@ -708,6 +970,8 @@ async fn session(
         hierarchy: "browse".to_owned(),
         count: 0,
         loaded: 0,
+        level: 0,
+        saved: None,
     };
     let mut did_home = false;
 
@@ -815,6 +1079,9 @@ async fn session(
                 if !did_home {
                     did_home = true;
                     browse.home(qt, sel_id.clone()).await;
+                    if let Err(e) = browse.load_nav(qt, sel_id.clone()).await {
+                        tracing::warn!("loading sidebar sections failed: {e}");
+                    }
                 }
             }
 
@@ -1071,6 +1338,7 @@ async fn session(
                         Ok(())
                     }
                     Cmd::BrowseInto(item_key) => {
+                        browse.leave_actions(sel_id.clone()).await;
                         let opts = BrowseOptions {
                             hierarchy: Some(browse.hierarchy.clone()),
                             item_key: Some(item_key),
@@ -1081,6 +1349,7 @@ async fn session(
                         Ok(())
                     }
                     Cmd::BrowseBack => {
+                        browse.leave_actions(sel_id.clone()).await;
                         let opts = BrowseOptions {
                             hierarchy: Some(browse.hierarchy.clone()),
                             pop_levels: Some(1),
@@ -1091,6 +1360,7 @@ async fn session(
                         Ok(())
                     }
                     Cmd::Search(query) => {
+                        browse.saved = None;
                         browse.hierarchy = "search".to_owned();
                         let opts = BrowseOptions {
                             hierarchy: Some("search".into()),
@@ -1100,6 +1370,18 @@ async fn session(
                             ..Default::default()
                         };
                         browse.go(qt, opts).await;
+                        Ok(())
+                    }
+                    Cmd::BrowsePath(path) => {
+                        browse.go_path(qt, path, sel_id.clone()).await;
+                        Ok(())
+                    }
+                    Cmd::RunAction(key) => {
+                        browse.run_action(qt, key, sel_id.clone()).await;
+                        Ok(())
+                    }
+                    Cmd::DismissActions => {
+                        browse.leave_actions(sel_id.clone()).await;
                         Ok(())
                     }
                     Cmd::LoadMore => {
