@@ -257,6 +257,11 @@ impl Session {
         let body = self.call_body(oid, signature, args)?;
         let reply = self.request(cmd::CALL, &body).await?;
         let (status, payload) = split_status(&reply)?;
+        tracing::debug!(
+            "broker: {signature} on {oid} -> status {status:?}, {} byte(s) {}",
+            payload.len(),
+            crate::hex_preview(&payload, 64)
+        );
         if !is_success(&status) {
             return Err(Error::Status(status));
         }
@@ -265,6 +270,7 @@ impl Session {
 
     /// Call a fire-and-forget method (no callback parameter, no answer).
     pub fn call_no_reply(&self, oid: u64, signature: &str, args: &[u8]) -> Result<(), Error> {
+        tracing::debug!("broker: {signature} on {oid} (no reply) args {}", crate::hex_preview(args, 64));
         let body = self.call_body(oid, signature, args)?;
         self.send(encode_request(cmd::CALL, None, &body))
     }
@@ -387,6 +393,15 @@ async fn handshake_io(
 
 /// Returns whether the graph changed.
 fn handle_frame(shared: &Shared, out: &mpsc::UnboundedSender<Vec<u8>>, f: Frame) -> bool {
+    tracing::trace!(
+        "broker <- {} cmd={} rid={:?} final={} len={} {}",
+        if f.is_response { "resp" } else { "req " },
+        f.cmd,
+        f.rid,
+        f.is_final,
+        f.body.len(),
+        crate::hex_preview(&f.body, 48)
+    );
     if f.is_response {
         let Some(rid) = f.rid else { return false };
         let mut pending = shared.pending.lock().unwrap();

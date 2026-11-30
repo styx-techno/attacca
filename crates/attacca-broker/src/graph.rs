@@ -154,6 +154,15 @@ pub struct Graph {
     objects: HashMap<u64, Object>,
 }
 
+fn short(v: &Value) -> String {
+    match v {
+        Value::Str(s) => format!("{s:?}"),
+        Value::Bytes(b) => b.iter().map(|x| format!("{x:02x}")).collect(),
+        Value::Inline { type_name, .. } => format!("<{type_name}>"),
+        other => format!("{other:?}"),
+    }
+}
+
 fn is_query_type(name: &str) -> bool {
     name.contains("Query<") || name.ends_with(".Query")
 }
@@ -170,6 +179,27 @@ impl Graph {
 
     pub fn objects_of<'a>(&'a self, short: &'a str) -> impl Iterator<Item = &'a Object> + 'a {
         self.objects.values().filter(move |o| o.is(short))
+    }
+
+    /// One-line description of an object, for diagnostics.
+    pub fn describe(&self, oid: u64) -> String {
+        match self.objects.get(&oid) {
+            None => format!("#{oid}: not in graph"),
+            Some(o) => {
+                let fields: Vec<String> = o
+                    .fields
+                    .0
+                    .iter()
+                    .map(|(k, v)| format!("{}={}", k.rsplit("::").next().unwrap_or(k), short(v)))
+                    .collect();
+                let items = o
+                    .items
+                    .as_ref()
+                    .map(|(c, i)| format!(" items={c}/{}", i.len()))
+                    .unwrap_or_default();
+                format!("#{oid} {}{items} {{{}}}", o.type_name, fields.join(", "))
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -208,6 +238,7 @@ impl Graph {
             let t = PropertyType::from_i32(r.integer()?);
             members.push((m, t));
         }
+        tracing::trace!("broker: type {id} = {name} ({} member(s))", members.len());
         self.types.insert(id, TypeDef { name, members });
         Ok(())
     }

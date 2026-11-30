@@ -205,6 +205,7 @@ name = "attacca-ui"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "attacca-broker",
  "attacca-core",
  "cxx",
  "cxx-qt",

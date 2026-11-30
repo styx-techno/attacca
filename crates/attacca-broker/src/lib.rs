@@ -40,3 +40,12 @@ pub fn server_broker_id(core_id: &str) -> Option<[u8; 16]> {
     }
     handshake::broker_id_from_uuid(core_id)
 }
+
+/// Hex of the first `max` bytes, for trace logs.
+pub(crate) fn hex_preview(bytes: &[u8], max: usize) -> String {
+    let mut s: String = bytes.iter().take(max).map(|b| format!("{b:02x}")).collect();
+    if bytes.len() > max {
+        s.push('…');
+    }
+    s
+}

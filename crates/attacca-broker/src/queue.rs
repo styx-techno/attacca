@@ -85,6 +85,11 @@ pub async fn probe(session: &Session) -> Result<usize, Error> {
     Ok(session.with_graph(|g| g.objects_of("Zone").count()))
 }
 
+/// Full description of each zone object, for diagnostics.
+pub fn describe_zones(session: &Session) -> Vec<String> {
+    session.with_graph(|g| g.objects_of("Zone").map(|z| g.describe(z.oid)).collect())
+}
+
 /// Zone handles with their official ids and names, for diagnostics.
 pub fn zones(session: &Session) -> Vec<(String, String)> {
     session.with_graph(|g| {
@@ -117,18 +122,30 @@ fn queue_oid(session: &Session, zone_id: &str) -> Result<u64, Error> {
 pub async fn items(session: &Session, zone_id: &str) -> Result<Vec<QueueEntry>, Error> {
     let queue = queue_oid(session, zone_id)?;
     let res = session.call(queue, &get_items_sig(), &[]).await?;
+    if res.payload.is_empty() {
+        // Seen for an empty queue: no return value at all.
+        return Ok(Vec::new());
+    }
     let ret = session.decode_return(&res.payload)?;
+    tracing::debug!("broker: GetItems returned {ret:?}");
+    let list = match &ret {
+        Value::Ref(oid) => *oid,
+        Value::Null => return Ok(Vec::new()),
+        other => return Err(Error::Protocol(format!("GetItems returned {other:?}"))),
+    };
+    // The list's contents may follow the answer as a separate push.
+    let has_items = |g: &Graph| g.object(list).is_some_and(|o| o.items.is_some());
+    if !session.wait_for(Duration::from_secs(2), has_items).await {
+        let what = session.with_graph(|g| g.describe(list));
+        return Err(Error::Protocol(format!("GetItems: list not decodable: {what}")));
+    }
     session.with_graph(|g| {
-        let refs: Vec<Value> = match &ret {
-            Value::Ref(oid) => g
-                .object(*oid)
-                .and_then(|o| o.items.as_ref())
-                .map(|(_, items)| items.clone())
-                .ok_or_else(|| Error::Protocol("GetItems: list object missing".into()))?,
-            Value::Null => Vec::new(),
-            other => return Err(Error::Protocol(format!("GetItems returned {other:?}"))),
-        };
-        Ok(refs
+        let refs = g
+            .object(list)
+            .and_then(|o| o.items.as_ref())
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default();
+        let entries: Vec<QueueEntry> = refs
             .iter()
             .filter_map(Value::as_ref_id)
             .map(|oid| {
@@ -145,7 +162,11 @@ pub async fn items(session: &Session, zone_id: &str) -> Result<Vec<QueueEntry>, 
                         .unwrap_or(false),
                 }
             })
-            .collect())
+            .collect();
+        if let Some(first) = entries.first() {
+            tracing::debug!("broker: first queue item {}", g.describe(first.oid));
+        }
+        Ok(entries)
     })
 }
 

@@ -22,7 +22,7 @@ COMMANDS:
 
 EXPERIMENTAL (Roon's internal protocol on TCP 9332 — may break with any
 Roon update; no pairing needed, the Core is found via SOOD):
-    x-zones            List zones as the internal protocol sees them
+    x-zones [-v]       List zones as the internal protocol sees them (-v: all fields)
     x-queue ZONE       Print a zone's queue with TransportItemIds
     x-remove ZONE ID…  Remove queue items (ids as printed by `queue`)
     x-move ZONE ID before|after ID
@@ -330,6 +330,11 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
         "x-zones" => {
             for (id, name) in &zones {
                 println!("  {id}  {name}");
+            }
+            if command.get(1).map(String::as_str) == Some("-v") {
+                for d in q::describe_zones(&session) {
+                    println!("  {d}");
+                }
             }
         }
         "x-queue" => print_queue(&q::items(&session, &zone_id()?).await?),
