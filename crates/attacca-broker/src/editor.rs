@@ -9,6 +9,7 @@
 //!   the editor stops connecting until it is re-created.
 
 use crate::favorites;
+use crate::metadata::{self, TitleEdit};
 use crate::playlists;
 use crate::queue::{self, Placement};
 use crate::radio;
@@ -63,6 +64,13 @@ pub enum Op {
     SignalPath { zone_id: String },
     /// List tags (answered with [`Event::Tags`]).
     ListTags,
+    /// Set a local title for the playing album (`None` drops the user's
+    /// title edit again), if the playing track is still `expect_track_id`.
+    RenameAlbum {
+        zone_id: String,
+        expect_track_id: i64,
+        title: Option<String>,
+    },
     /// The last `max` plays (answered with [`Event::History`]).
     History { max: usize },
     /// Tag the playing track (or its album), if still `expect_track_id`.
@@ -239,6 +247,9 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                     steps: sp.steps.into_iter().map(|st| (st.quality, st.text)).collect(),
                 })
             }),
+            Op::RenameAlbum { zone_id, expect_track_id, title } => {
+                rename_album(s, zone_id, *expect_track_id, title.as_deref(), &on_event).await
+            }
             Op::History { max } => {
                 tags::history(s, *max).await.map(|v| on_event(Event::History(v)))
             }
@@ -266,6 +277,7 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                 Op::SignalPath { .. } => "Signal path",
                 Op::ListTags | Op::TagPlaying { .. } => "Tag",
                 Op::History { .. } => "History",
+                Op::RenameAlbum { .. } => "Rename album",
                 _ => "Queue edit",
             };
             on_event(Event::Failed(format!("{what} failed: {e}")));
@@ -366,5 +378,31 @@ async fn tag_playing(
     let name = tag.name;
     let what = if album { &np.album_title } else { &np.title };
     on_event(Event::Done(format!("Tagged \"{what}\" with \"{name}\"")));
+    Ok(())
+}
+
+async fn rename_album(
+    s: &Session,
+    zone_id: &str,
+    expect_track_id: i64,
+    title: Option<&str>,
+    on_event: &impl Fn(Event),
+) -> Result<(), Error> {
+    let np = favorites::now_playing(s, zone_id).await?;
+    if np.track_id != Some(expect_track_id) {
+        return Err(Error::Unsupported("the track changed; try again".into()));
+    }
+    let id = np
+        .album_id
+        .ok_or_else(|| Error::Unsupported("this album is not in the library".into()))?;
+    let edit = match title {
+        Some(t) => TitleEdit::Set(t.to_owned()),
+        None => TitleEdit::Clear,
+    };
+    metadata::edit_album_title(s, id, &edit).await?;
+    on_event(Event::Done(match title {
+        Some(t) => format!("Renamed \"{}\" to \"{t}\"", np.album_title),
+        None => format!("Restored the original title of \"{}\"", np.album_title),
+    }));
     Ok(())
 }
