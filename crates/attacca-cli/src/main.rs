@@ -45,6 +45,7 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-tags             List tags
     x-tag ZONE TAG track|album add|remove
                        Add/remove the playing track or album to a tag (by handle)
+    x-tag-items TAG    List what a tag holds
     x-history [N] [-v] Show the last N plays (default 10)
     x-fav ZONE [-v | track|album on|off]
                        Show or set the favorite state of the playing track/album
@@ -434,6 +435,15 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
             );
             attacca_broker::tags::tag_playing(&session, tag, &np, album, add).await?;
             println!("EditTag accepted");
+        }
+        "x-tag-items" => {
+            let tag = ids(&command[1..2])?[0];
+            attacca_broker::tags::list(&session).await?;
+            let v = attacca_broker::tags::items(&session, tag).await?;
+            println!("{} item(s)", v.len());
+            for t in v {
+                println!("  {t}");
+            }
         }
         "x-history" => {
             let n = command.get(1).and_then(|n| n.parse().ok()).unwrap_or(10);

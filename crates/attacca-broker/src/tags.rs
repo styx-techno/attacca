@@ -181,6 +181,50 @@ pub async fn find(session: &Session, id: &str) -> Result<u64, Error> {
         .ok_or_else(|| Error::Unsupported("tag not found".into()))
 }
 
+/// Items of an explicit tag (titles of what it holds), for verification.
+/// `Library::GetTag(Profile, TagBase)` gives the full `Tag`, then
+/// `ExplicitTag::GetItems(TagItemQueryCriteria, cb<Query<TagItem>>)`.
+pub async fn items(session: &Session, tag: u64) -> Result<Vec<String>, Error> {
+    let (lib, profile) =
+        session.with_graph(|g| (library(g), g.objects_of("Profile").map(|p| p.oid).min()));
+    let lib = lib.ok_or_else(|| Error::Unsupported("no Library service".into()))?;
+    let profile = profile.ok_or_else(|| Error::Unsupported("no Profile".into()))?;
+    let mut w = Writer::new();
+    w.object_ref(profile).object_ref(tag);
+    let sig = format!(
+        "{API}.Library::GetTag({API}.Profile, {API}.TagBase, Base.ResultCallback<{API}.Tag>)"
+    );
+    let res = session.call(lib, &sig, &w.into_bytes()).await?;
+    let full = match session.decode_return(&res.payload)? {
+        Value::Ref(oid) => oid,
+        other => return Err(Error::Protocol(format!("GetTag returned {other:?}"))),
+    };
+    let criteria = session.inline_struct(&format!("{API}.TagItemQueryCriteria"), &[], &[])?;
+    let sig = format!(
+        "{API}.ExplicitTag::GetItems({API}.TagItemQueryCriteria, \
+         Base.ResultCallback<{API}.Query<{API}.TagItem>>)"
+    );
+    let res = session.call(full, &sig, &criteria).await?;
+    let oids = list_return(session, &res.payload, "GetItems").await?;
+    session.settle(Duration::from_millis(300), Duration::from_secs(2)).await;
+    Ok(session.with_graph(|g| {
+        oids.into_iter()
+            .map(|oid| {
+                let direct = title_of(g, oid);
+                if !direct.is_empty() {
+                    return direct;
+                }
+                // TagItem wraps the tagged object in one of its fields.
+                g.object(oid)
+                    .and_then(|o| o.fields.0.iter().find_map(|(_, v)| v.as_ref_id()))
+                    .map(|r| title_of(g, r))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| g.describe(oid))
+            })
+            .collect()
+    }))
+}
+
 fn title_of(g: &Graph, oid: u64) -> String {
     let Some(o) = g.object(oid) else { return String::new() };
     if let Some(t) = o.fields.get("Title").and_then(Value::as_str) {
