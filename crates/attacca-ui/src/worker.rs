@@ -38,6 +38,14 @@ pub enum Cmd {
     QueueRemove(u64),
     QueueMove { id: u64, anchor: u64, after: bool },
     QueueClearUpcoming,
+    SetFavorite { album: bool, on: bool },
+    ListPlaylists,
+    SaveQueue(String),
+    AddPlayingToPlaylist(String),
+    StartRadio,
+    SignalPath,
+    ListTags,
+    TagPlaying { id: String, album: bool },
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -451,6 +459,15 @@ struct BrokerCtx {
     qt: CxxQtThread<App>,
     target: Option<attacca_broker::Target>,
     editor: Option<attacca_broker::Editor>,
+    /// (zone_id, track_id) of the last favorite report, so a click acts
+    /// only on the track the UI is showing.
+    shown_track: std::sync::Arc<std::sync::Mutex<Option<(String, i64)>>>,
+    /// What we last asked favorites for (zone_id, title).
+    asked: Option<(String, String)>,
+}
+
+fn clear_favorites(qt: &CxxQtThread<App>) {
+    push(qt, |mut app| app.as_mut().set_favorite_known(false));
 }
 
 fn set_edit_state(qt: &CxxQtThread<App>, state: &str, note: &str) {
@@ -475,13 +492,17 @@ impl BrokerCtx {
             qt: qt.clone(),
             target,
             editor: None,
+            shown_track: Default::default(),
+            asked: None,
         }
     }
 
     fn set_enabled(&mut self, on: bool) {
         if !on {
             self.editor = None;
+            self.asked = None;
             set_edit_state(&self.qt, "off", "");
+            clear_favorites(&self.qt);
             return;
         }
         if self.editor.is_some() {
@@ -492,7 +513,17 @@ impl BrokerCtx {
             return;
         };
         let qt = self.qt.clone();
+        let shown = self.shown_track.clone();
         self.editor = Some(attacca_broker::Editor::spawn(target, move |ev| match ev {
+            attacca_broker::Event::Favorites { zone_id, track_id, track, album, has_album } => {
+                *shown.lock().unwrap() = Some((zone_id, track_id));
+                push(&qt, move |mut app| {
+                    app.as_mut().set_track_favorite(track);
+                    app.as_mut().set_album_favorite(album);
+                    app.as_mut().set_has_album(has_album);
+                    app.as_mut().set_favorite_known(true);
+                });
+            }
             attacca_broker::Event::Status(s) => match s {
                 attacca_broker::Status::Connecting => set_edit_state(&qt, "connecting", ""),
                 attacca_broker::Status::Ready => set_edit_state(&qt, "ready", ""),
@@ -500,10 +531,119 @@ impl BrokerCtx {
                     set_edit_state(&qt, "unavailable", &why)
                 }
             },
-            attacca_broker::Event::Failed(msg) => {
+            attacca_broker::Event::Playlists(list) => {
+                let json = serde_json::Value::Array(
+                    list.into_iter()
+                        .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                        .collect(),
+                )
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().playlists_loaded(QString::from(&json)));
+            }
+            attacca_broker::Event::SignalPath { quality, steps, .. } => {
+                use attacca_broker::signal_path::quality_name;
+                let json = serde_json::json!({
+                    "quality": quality,
+                    "qualityName": quality_name(quality),
+                    "steps": steps.into_iter().map(|(q, text)| serde_json::json!({
+                        "quality": q,
+                        "qualityName": quality_name(q),
+                        "text": text,
+                    })).collect::<Vec<_>>(),
+                })
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().signal_path_loaded(QString::from(&json)));
+            }
+            attacca_broker::Event::Tags(list) => {
+                let json = serde_json::Value::Array(
+                    list.into_iter()
+                        .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                        .collect(),
+                )
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().tags_loaded(QString::from(&json)));
+            }
+            attacca_broker::Event::Done(msg) | attacca_broker::Event::Failed(msg) => {
                 push(&qt, move |mut app| app.as_mut().toast(QString::from(&msg)));
             }
         }));
+    }
+
+    /// Ask for the favorite state when the selected zone's track changes.
+    fn now_playing_changed(&mut self, zone: Option<&Zone>) {
+        if self.editor.is_none() {
+            return;
+        }
+        let key = zone.and_then(|z| {
+            let title = z.now_playing.as_ref()?.one_line.line1.clone();
+            Some((z.zone_id.clone(), title))
+        });
+        if key == self.asked {
+            return;
+        }
+        self.asked = key.clone();
+        *self.shown_track.lock().unwrap() = None;
+        clear_favorites(&self.qt);
+        if let Some((zone_id, _)) = key {
+            self.send(attacca_broker::Op::RefreshFavorites { zone_id });
+        }
+    }
+
+    fn set_favorite(&self, zone_id: &str, album: bool, on: bool) {
+        let shown = self.shown_track.lock().unwrap().clone();
+        match shown {
+            Some((z, track_id)) if z == zone_id => self.send(attacca_broker::Op::SetFavorite {
+                zone_id: z,
+                expect_track_id: track_id,
+                album,
+                on,
+            }),
+            _ => tracing::debug!("favorite click ignored: state not known yet"),
+        }
+    }
+
+    fn add_playing(&self, zone_id: &str, playlist_id: String) {
+        let shown = self.shown_track.lock().unwrap().clone();
+        match shown {
+            Some((z, track_id)) if z == zone_id => {
+                self.send(attacca_broker::Op::AddPlayingToPlaylist {
+                    zone_id: z,
+                    expect_track_id: track_id,
+                    playlist_id,
+                })
+            }
+            _ => tracing::debug!("add to playlist ignored: track not known yet"),
+        }
+    }
+
+    /// The playing track's library id, if the editor reported it for `zone_id`.
+    fn shown_track_id(&self, zone_id: &str) -> Option<i64> {
+        match self.shown_track.lock().unwrap().clone() {
+            Some((z, track_id)) if z == zone_id => Some(track_id),
+            _ => None,
+        }
+    }
+
+    fn start_radio(&self, zone_id: &str) {
+        match self.shown_track_id(zone_id) {
+            Some(expect_track_id) => self.send(attacca_broker::Op::StartRadio {
+                zone_id: zone_id.to_owned(),
+                expect_track_id,
+            }),
+            None => tracing::debug!("start radio ignored: track not known yet"),
+        }
+    }
+
+    fn tag_playing(&self, zone_id: &str, tag_id: String, album: bool) {
+        match self.shown_track_id(zone_id) {
+            Some(expect_track_id) => self.send(attacca_broker::Op::TagPlaying {
+                zone_id: zone_id.to_owned(),
+                expect_track_id,
+                tag_id,
+                album,
+            }),
+            None => tracing::debug!("tag ignored: track not known yet"),
+        }
     }
 
     fn send(&self, op: attacca_broker::Op) {
@@ -629,6 +769,7 @@ async fn session(
                 } else {
                     push_zone_list(qt, &zones, sel);
                     push_view(qt, zone, mpris_server);
+                    broker.now_playing_changed(zone);
                     let key = zone
                         .and_then(|z| z.now_playing.as_ref())
                         .and_then(|np| np.image_key.as_deref());
@@ -688,6 +829,7 @@ async fn session(
                             sel_id = Some(z.zone_id.clone());
                             push_zone_list(qt, &zones, i);
                             push_view(qt, Some(z), mpris_server);
+                            broker.now_playing_changed(Some(z));
                             let key = z.now_playing.as_ref().and_then(|np| np.image_key.as_deref());
                             update_art(qt, &core, key, &mut last_art, mpris_server);
                             sync_queue_sub!(&sel_id);
@@ -701,6 +843,54 @@ async fn session(
                     Cmd::SetExperimental(on) => {
                         *experimental = on;
                         broker.set_enabled(on);
+                        broker.now_playing_changed(zone);
+                        Ok(())
+                    }
+                    Cmd::ListPlaylists => {
+                        broker.send(attacca_broker::Op::ListPlaylists);
+                        Ok(())
+                    }
+                    Cmd::SaveQueue(name) => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::SaveQueue {
+                                zone_id: z.zone_id.clone(),
+                                name,
+                            });
+                        }
+                        Ok(())
+                    }
+                    Cmd::AddPlayingToPlaylist(id) => {
+                        if let Some(z) = zone {
+                            broker.add_playing(&z.zone_id, id);
+                        }
+                        Ok(())
+                    }
+                    Cmd::StartRadio => {
+                        if let Some(z) = zone {
+                            broker.start_radio(&z.zone_id);
+                        }
+                        Ok(())
+                    }
+                    Cmd::SignalPath => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::SignalPath { zone_id: z.zone_id.clone() });
+                        }
+                        Ok(())
+                    }
+                    Cmd::ListTags => {
+                        broker.send(attacca_broker::Op::ListTags);
+                        Ok(())
+                    }
+                    Cmd::TagPlaying { id, album } => {
+                        if let Some(z) = zone {
+                            broker.tag_playing(&z.zone_id, id, album);
+                        }
+                        Ok(())
+                    }
+                    Cmd::SetFavorite { album, on } => {
+                        if let Some(z) = zone {
+                            broker.set_favorite(&z.zone_id, album, on);
+                        }
                         Ok(())
                     }
                     Cmd::QueueRemove(id) => {

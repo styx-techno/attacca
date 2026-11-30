@@ -50,6 +50,9 @@ pub enum Error {
 
 type Reply = Result<Vec<u8>, Error>;
 
+/// A by-value type's members as the client declared them.
+type Schema = Vec<(String, i32)>;
+
 struct Pending {
     chunks: Vec<u8>,
     tx: oneshot::Sender<Reply>,
@@ -59,6 +62,8 @@ struct Shared {
     graph: Mutex<Graph>,
     pending: Mutex<HashMap<u32, Pending>>,
     methods: Mutex<HashMap<String, u32>>,
+    /// Client-declared by-value types: name → (id, schema).
+    types: Mutex<HashMap<String, (u32, Schema)>>,
     next_rid: AtomicU32,
     changed: Notify,
     closed: AtomicBool,
@@ -121,6 +126,7 @@ impl Session {
             graph: Mutex::new(Graph::default()),
             pending: Mutex::new(HashMap::new()),
             methods: Mutex::new(HashMap::new()),
+            types: Mutex::new(HashMap::new()),
             // rid 1 was the ConnectRequest.
             next_rid: AtomicU32::new(2),
             changed: Notify::new(),
@@ -243,6 +249,43 @@ impl Session {
         self.send(encode_request(cmd::DEFMETHOD, None, &w.into_bytes()))?;
         methods.insert(signature.to_owned(), id);
         Ok(id)
+    }
+
+    /// Declare a by-value struct type (DEFTYPE) once per session and return
+    /// its client-side id. The Core matches members by name; the schema for a
+    /// name must stay identical within a session, since field indexes refer
+    /// to it.
+    pub fn define_type(&self, name: &str, members: &[(&str, i32)]) -> Result<u32, Error> {
+        let schema: Vec<(String, i32)> = members.iter().map(|(m, t)| (m.to_string(), *t)).collect();
+        let mut types = self.shared.types.lock().unwrap();
+        if let Some((id, existing)) = types.get(name) {
+            if *existing != schema {
+                return Err(Error::Protocol(format!("incompatible schema for {name}")));
+            }
+            return Ok(*id);
+        }
+        let id = types.len() as u32 + 1;
+        let mut w = Writer::new();
+        w.flex_int(id as i32).string(name).flex_int(members.len() as i32);
+        for (m, t) in members {
+            w.string(m).flex_int(*t);
+        }
+        self.send(encode_request(cmd::DEFTYPE, None, &w.into_bytes()))?;
+        types.insert(name.to_owned(), (id, schema));
+        Ok(id)
+    }
+
+    /// An inline by-value struct argument: `flexLong(1) + flexInt(typeId) +
+    /// flexInt(len) + (flexInt(index) + value)* + 0`. `fields` pairs a
+    /// 1-based member index with its pre-encoded value.
+    pub fn inline_struct(
+        &self,
+        name: &str,
+        members: &[(&str, i32)],
+        fields: &[(u32, Vec<u8>)],
+    ) -> Result<Vec<u8>, Error> {
+        let id = self.define_type(name, members)?;
+        Ok(crate::wire::inline_struct(id, fields))
     }
 
     fn call_body(&self, oid: u64, signature: &str, args: &[u8]) -> Result<Vec<u8>, Error> {

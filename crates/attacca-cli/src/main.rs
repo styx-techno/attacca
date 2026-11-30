@@ -25,10 +25,33 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-zones [-v]       List zones as the internal protocol sees them (-v: all fields)
     x-queue ZONE [-v]  Print a zone's queue with TransportItemIds (-v: diagnostics)
     x-obj OID…         Describe objects of the internal graph by handle
+    x-tree OID [DEPTH] Describe an object and what it references
+    x-find TYPE        Describe objects whose type name contains TYPE
     x-remove ZONE ID…  Remove queue items (ids as printed by `queue`)
     x-move ZONE ID before|after ID
                        Move a queue item relative to another
     x-clear ZONE       Remove everything after the current track
+    x-playlists        List playlists
+    x-pl-save ZONE NAME        Save the zone's queue as a new playlist
+    x-pl-add ZONE PLAYLIST     Append the playing track to a playlist (by handle)
+    x-pl-items PLAYLIST        List a playlist's items
+    x-pl-remove PLAYLIST ID…   Remove items (by PlaylistItemId, the \"id\" column)
+    x-pl-delete PLAYLIST       Delete a playlist named \"Attacca test...\" (test cleanup)
+    x-radio ZONE       List the tracks Roon Radio has lined up
+    x-radio-start ZONE [SEED_ZONE]
+                       Start Roon Radio from the track playing in SEED_ZONE
+                       (default ZONE). REPLACES the queue of ZONE
+    x-radio-now ZONE   Let Roon Radio take over now (Zone::AutoSwimNow)
+    x-album-title ZONE set TITLE|clear
+                       Set a local title for the playing album, or drop that edit
+    x-signal ZONE      Show the zone's signal path (while playing)
+    x-tags             List tags
+    x-tag ZONE TAG track|album add|remove
+                       Add/remove the playing track or album to a tag (by handle)
+    x-tag-items TAG    List what a tag holds
+    x-history [N] [-v] Show the last N plays (default 10)
+    x-fav ZONE [-v | track|album on|off]
+                       Show or set the favorite state of the playing track/album
 
 OPTIONS:
     --host <IP>        Skip discovery and connect directly to this host
@@ -300,6 +323,7 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
     use attacca_broker::{queue as q, Placement, Session};
 
     let target = broker_target(host).await?;
+    let (target_host, broker_id) = (target.host.clone(), target.server_broker_id);
     let session =
         Session::connect(&target.host, target.server_broker_id, &target.client_name).await?;
     let n = q::probe(&session).await?;
@@ -337,6 +361,227 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                     println!("  {d}");
                 }
             }
+        }
+        "x-fav" => {
+            use attacca_broker::favorites as f;
+            let z = zone_id()?;
+            let np = f::now_playing(&session, &z).await?;
+            println!(
+                "now playing: {:?} (track id {:?}, favorite {}) on {:?} (album id {:?}, favorite {})",
+                np.title, np.track_id, np.track_favorite, np.album_title, np.album_id, np.album_favorite
+            );
+            if let [what, state] = &command[2..] {
+                let target = match what.as_str() {
+                    "track" => f::Target::Track,
+                    "album" => f::Target::Album,
+                    _ => anyhow::bail!("usage: x-fav ZONE [track|album on|off]"),
+                };
+                let on = match state.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => anyhow::bail!("usage: x-fav ZONE [track|album on|off]"),
+                };
+                f::set_favorite(&session, &np, target, on).await?;
+                println!("FavoriteOrBan sent; re-reading in a new session…");
+                drop(session);
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                let s2 = Session::connect(&target_host, broker_id, "Attacca CLI").await?;
+                q::probe(&s2).await?;
+                let np2 = f::now_playing(&s2, &z).await?;
+                println!("track favorite {} / album favorite {}", np2.track_favorite, np2.album_favorite);
+                for d in f::describe_now_playing(&s2, &np2) {
+                    println!("  {d}");
+                }
+                return Ok(());
+            }
+            if command.get(2).map(String::as_str) == Some("-v") {
+                for d in f::describe_now_playing(&session, &np) {
+                    println!("  {d}");
+                }
+            }
+        }
+        "x-playlists" => {
+            for p in attacca_broker::playlists::list(&session).await? {
+                println!(
+                    "  {:>8}  {}{}  ({} items)",
+                    p.oid,
+                    p.name,
+                    if p.writable { "" } else { " [read-only]" },
+                    p.item_count.map_or("?".into(), |c| c.to_string())
+                );
+            }
+        }
+        "x-album-title" => {
+            use attacca_broker::metadata::{edit_album_title, TitleEdit};
+            let z = zone_id()?;
+            let edit = match (command.get(2).map(String::as_str), command.get(3)) {
+                (Some("set"), Some(t)) => TitleEdit::Set(t.clone()),
+                (Some("clear"), _) => TitleEdit::Clear,
+                _ => anyhow::bail!("usage: x-album-title ZONE set TITLE|clear"),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            let id = np.album_id.ok_or_else(|| anyhow::anyhow!("no album id"))?;
+            println!("album {:?} (id {id}): {edit:?}", np.album_title);
+            edit_album_title(&session, id, &edit).await?;
+            println!("Library::Edit accepted; re-reading in a new session\u{2026}");
+            drop(session);
+            let s2 = Session::connect(&target_host, broker_id, "Attacca CLI").await?;
+            q::probe(&s2).await?;
+            let np2 = attacca_broker::favorites::now_playing(&s2, &z).await?;
+            println!("album title now {:?}", np2.album_title);
+        }
+        "x-signal" => {
+            use attacca_broker::signal_path;
+            let z = zone_id()?;
+            let sp = signal_path::get(&session, &z).await?;
+            println!("quality: {} ({})", signal_path::quality_name(sp.quality), sp.quality);
+            for st in sp.steps {
+                println!("  [{}] {}", signal_path::quality_name(st.quality), st.text);
+            }
+        }
+        "x-tags" => {
+            for t in attacca_broker::tags::list(&session).await? {
+                println!("  {:>8}  {}  {}", t.oid, t.id, t.name);
+            }
+        }
+        "x-tag" => {
+            let z = zone_id()?;
+            let tag = ids(&command[2..3])?[0];
+            let album = match command.get(3).map(String::as_str) {
+                Some("track") => false,
+                Some("album") => true,
+                _ => anyhow::bail!("usage: x-tag ZONE TAG track|album add|remove"),
+            };
+            let add = match command.get(4).map(String::as_str) {
+                Some("add") => true,
+                Some("remove") => false,
+                _ => anyhow::bail!("usage: x-tag ZONE TAG track|album add|remove"),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            println!(
+                "{} {:?} {} tag {tag}",
+                if add { "adding" } else { "removing" },
+                if album { &np.album_title } else { &np.title },
+                if add { "to" } else { "from" }
+            );
+            attacca_broker::tags::tag_playing(&session, tag, &np, album, add).await?;
+            println!("EditTag accepted");
+        }
+        "x-tag-items" => {
+            let tag = ids(&command[1..2])?[0];
+            attacca_broker::tags::list(&session).await?;
+            let v = attacca_broker::tags::items(&session, tag).await?;
+            println!("{} item(s)", v.len());
+            for t in v {
+                println!("  {t}");
+            }
+        }
+        "x-history" => {
+            let n = command.get(1).and_then(|n| n.parse().ok()).unwrap_or(10);
+            let verbose = command.iter().any(|a| a == "-v");
+            let v = attacca_broker::tags::history(&session, n).await?;
+            for (i, h) in v.iter().enumerate() {
+                println!("  {:>3}  {}", i + 1, h.title);
+                if verbose {
+                    println!("       {}", h.raw);
+                }
+            }
+        }
+        "x-radio" => {
+            let z = zone_id()?;
+            let v = attacca_broker::radio::upcoming(&session, &z).await?;
+            println!("{} upcoming radio track(s)", v.len());
+            for t in v {
+                println!("  {t}");
+            }
+        }
+        "x-radio-start" => {
+            // x-radio-start ZONE [SEED_ZONE]: seed with the track playing in
+            // SEED_ZONE (default: ZONE itself).
+            let z = zone_id()?;
+            let seed = match command.get(2) {
+                Some(f) => {
+                    let f = f.to_lowercase();
+                    zones
+                        .iter()
+                        .find(|(id, name)| name.to_lowercase().contains(&f) || id.starts_with(&f))
+                        .map(|(id, _)| id.clone())
+                        .ok_or_else(|| anyhow::anyhow!("no zone matching {f:?}"))?
+                }
+                None => z.clone(),
+            };
+            let np = attacca_broker::favorites::now_playing(&session, &seed).await?;
+            println!("starting radio in {z} from {:?}", np.title);
+            attacca_broker::radio::start_from_track(&session, &z, &np).await?;
+            println!("PlaySwim accepted");
+        }
+        "x-radio-now" => {
+            let z = zone_id()?;
+            attacca_broker::radio::auto_swim_now(&session, &z)?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            println!("AutoSwimNow sent");
+        }
+        "x-pl-save" => {
+            let z = zone_id()?;
+            let name = command.get(2).ok_or_else(|| anyhow::anyhow!("usage: x-pl-save ZONE NAME"))?;
+            let oid = attacca_broker::playlists::save_queue(&session, &z, name).await?;
+            println!("created playlist {oid} {:?}", attacca_broker::playlists::name_of(&session, oid));
+        }
+        "x-pl-add" => {
+            // x-pl-add ZONE PLAYLIST_OID: append the playing track
+            let z = zone_id()?;
+            let pl = ids(&command[2..3])?[0];
+            let np = attacca_broker::favorites::now_playing(&session, &z).await?;
+            println!("adding {:?} to {:?}", np.title, attacca_broker::playlists::name_of(&session, pl));
+            attacca_broker::playlists::add_track(&session, pl, &np).await?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-items" => {
+            let pl = ids(&command[1..2])?[0];
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-remove" => {
+            let pl = ids(&command[1..2])?[0];
+            let its: Vec<i64> = command[2..]
+                .iter()
+                .map(|a| a.parse().map_err(|_| anyhow::anyhow!("item id {a:?} is not a number")))
+                .collect::<anyhow::Result<_>>()?;
+            let n = attacca_broker::playlists::remove_items(&session, pl, &its).await?;
+            println!("removing {n} item(s)");
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            for it in attacca_broker::playlists::items(&session, pl).await? {
+                println!("  item {:>8}  id {:?}  {}", it.oid, it.item_id, it.title);
+            }
+        }
+        "x-pl-delete" => {
+            // Safety: only playlists whose name starts with "Attacca test".
+            let pl = ids(&command[1..2])?[0];
+            let name = attacca_broker::playlists::name_of(&session, pl).unwrap_or_default();
+            if !name.starts_with("Attacca test") {
+                anyhow::bail!("refusing to delete {name:?}: only \"Attacca test…\" playlists");
+            }
+            attacca_broker::playlists::delete(&session, pl).await?;
+            println!("deleted {name:?}");
+        }
+        "x-tree" => {
+            let depth = command.get(2).and_then(|d| d.parse().ok()).unwrap_or(3);
+            let oid = ids(&command[1..2])?[0];
+            let mut out = Vec::new();
+            session.with_graph(|g| g.tree(oid, depth, &mut out, 1));
+            out.iter().for_each(|l| println!("{l}"));
+        }
+        "x-find" => {
+            let needle = command.get(1).ok_or_else(|| anyhow::anyhow!("usage: x-find TYPE"))?;
+            let found = session.with_graph(|g| g.find_types(needle));
+            for d in q::describe(&session, &found[..found.len().min(40)]) {
+                println!("  {d}");
+            }
+            println!("{} object(s)", found.len());
         }
         "x-obj" => {
             for d in q::describe(&session, &ids(&command[1..])?) {

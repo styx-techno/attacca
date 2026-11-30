@@ -143,6 +143,39 @@ ApplicationWindow {
                 queueModel.append(it)
         }
 
+        onPlaylistsLoaded: json => {
+            playlistModel.clear()
+            for (const p of JSON.parse(json))
+                playlistModel.append(p)
+            if (playlistModel.count > 0)
+                playlistMenu.open()
+            else {
+                toastLabel.text = "No editable playlists"
+                toastTimer.restart()
+            }
+        }
+
+        onSignalPathLoaded: json => {
+            const sp = JSON.parse(json)
+            signalPathModel.clear()
+            for (const st of sp.steps)
+                signalPathModel.append(st)
+            signalPathPopup.overall = sp.steps.length > 0 ? sp.qualityName : ""
+            signalPathPopup.open()
+        }
+
+        onTagsLoaded: json => {
+            tagModel.clear()
+            for (const t of JSON.parse(json))
+                tagModel.append(t)
+            if (tagModel.count > 0)
+                tagMenu.open()
+            else {
+                toastLabel.text = "No tags yet"
+                toastTimer.restart()
+            }
+        }
+
         onRaiseWindow: {
             root.show()
             root.raise()
@@ -167,6 +200,17 @@ ApplicationWindow {
     ListModel { id: browseModel }
     ListModel { id: queueModel }
     ListModel { id: groupModel }
+    ListModel { id: playlistModel }
+    ListModel { id: tagModel }
+    ListModel { id: signalPathModel }
+
+    function qualityColor(q) {
+        // Roon's colours: purple lossless/enhanced, green high, yellow low.
+        if (q >= 3) return "#a678ff"
+        if (q === 2) return "#4caf50"
+        if (q === 1) return "#e0b030"
+        return "#8a8b95"
+    }
     ListModel { id: navModel }
 
     // Sections Roon's own app has that its extension API does not expose. They
@@ -777,7 +821,7 @@ ApplicationWindow {
                             y: queueMenuButton.height
 
                             MenuItem {
-                                text: "Edit queue (experimental)"
+                                text: "Experimental features"
                                 checkable: true
                                 checked: root.experimentalQueue
                                 onTriggered: {
@@ -787,6 +831,14 @@ ApplicationWindow {
                                     } else {
                                         experimentalDialog.open()
                                     }
+                                }
+                            }
+                            MenuItem {
+                                text: "Save queue as playlist\u2026"
+                                enabled: root.canEditQueue && queueModel.count > 0
+                                onTriggered: {
+                                    playlistNameField.text = ""
+                                    savePlaylistDialog.open()
                                 }
                             }
                             MenuItem {
@@ -1094,6 +1146,18 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             visible: text !== ""
                         }
+                    }
+                    ToolButton {
+                        visible: root.experimentalQueue && app.favoriteKnown
+                        icon.source: app.trackFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.width: 18
+                        icon.height: 18
+                        icon.color: app.trackFavorite ? root.Material.accent : "#c9cad4"
+                        ToolTip.visible: hovered
+                        ToolTip.text: app.trackFavorite ? "Remove track from favorites"
+                                                        : "Add track to favorites"
+                        onClicked: app.toggleTrackFavorite()
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -1427,6 +1491,144 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
                 }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    visible: root.experimentalQueue && app.favoriteKnown
+                    spacing: 8
+
+                    Button {
+                        flat: true
+                        text: "Track"
+                        icon.source: app.trackFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.color: app.trackFavorite ? root.Material.accent : "#c9cad4"
+                        onClicked: app.toggleTrackFavorite()
+                    }
+                    Button {
+                        id: addToPlaylistButton
+                        flat: true
+                        text: "Add to playlist"
+                        icon.source: "qrc:/icons/playlist.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestPlaylists()
+
+                        Menu {
+                            id: playlistMenu
+                            y: addToPlaylistButton.height
+
+                            Repeater {
+                                model: playlistModel
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.addPlayingToPlaylist(model.id)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        id: tagButton
+                        flat: true
+                        text: "Tag"
+                        icon.source: "qrc:/icons/tag.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestTags()
+
+                        Menu {
+                            id: tagMenu
+                            y: tagButton.height
+
+                            MenuItem {
+                                text: "Tag this track with:"
+                                enabled: false
+                            }
+                            Repeater {
+                                model: tagModel
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.tagPlaying(model.id, false)
+                                }
+                            }
+                            MenuSeparator { visible: app.hasAlbum }
+                            MenuItem {
+                                text: "Tag this album with:"
+                                enabled: false
+                                visible: app.hasAlbum
+                                height: visible ? implicitHeight : 0
+                            }
+                            Repeater {
+                                model: app.hasAlbum ? tagModel : null
+                                delegate: MenuItem {
+                                    text: model.name
+                                    onTriggered: app.tagPlaying(model.id, true)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        id: signalPathButton
+                        flat: true
+                        text: "Signal path"
+                        icon.source: "qrc:/icons/speaker.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestSignalPath()
+
+                        Popup {
+                            id: signalPathPopup
+                            property string overall: ""
+                            y: signalPathButton.height
+                            width: 360
+                            padding: 14
+
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 8
+                                Label {
+                                    text: signalPathPopup.overall === ""
+                                          ? "No signal path (nothing playing)"
+                                          : "Signal path: " + signalPathPopup.overall
+                                    font.bold: true
+                                    color: "#e6e7ee"
+                                }
+                                Repeater {
+                                    model: signalPathModel
+                                    delegate: RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Rectangle {
+                                            width: 10; height: 10; radius: 5
+                                            color: root.qualityColor(model.quality)
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: model.text
+                                            wrapMode: Text.WordWrap
+                                            color: "#c9cad4"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        flat: true
+                        text: "Radio"
+                        icon.source: "qrc:/icons/radio.svg"
+                        icon.color: "#c9cad4"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Start Roon Radio from this track"
+                        onClicked: startRadioDialog.open()
+                    }
+                    Button {
+                        flat: true
+                        text: "Album"
+                        visible: app.hasAlbum
+                        icon.source: app.albumFavorite ? "qrc:/icons/heart.svg"
+                                                       : "qrc:/icons/heart_outline.svg"
+                        icon.color: app.albumFavorite ? root.Material.accent : "#c9cad4"
+                        onClicked: app.toggleAlbumFavorite()
+                    }
+                }
             }
 
             RowLayout {
@@ -1523,9 +1725,43 @@ ApplicationWindow {
 
     // ═══════════════════════════ Group zones dialog ════════════════════════
     Dialog {
+        id: savePlaylistDialog
+        modal: true
+        title: "Save queue as playlist"
+        anchors.centerIn: parent
+        width: Math.min(420, root.width - 48)
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onAccepted: app.saveQueueAsPlaylist(playlistNameField.text)
+
+        TextField {
+            id: playlistNameField
+            width: parent.width
+            placeholderText: "Playlist name"
+            onAccepted: savePlaylistDialog.accept()
+        }
+    }
+
+    Dialog {
+        id: startRadioDialog
+        modal: true
+        title: "Start Roon Radio"
+        anchors.centerIn: parent
+        width: Math.min(420, root.width - 48)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: app.startRadioFromTrack()
+
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Start Roon Radio based on \u201c" + app.title + "\u201d? "
+                  + "This replaces the current queue of this zone."
+        }
+    }
+
+    Dialog {
         id: experimentalDialog
         modal: true
-        title: "Edit queue (experimental)"
+        title: "Experimental features"
         anchors.centerIn: parent
         width: Math.min(460, root.width - 48)
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -1538,12 +1774,15 @@ ApplicationWindow {
         Label {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: "Roon's official extension API cannot remove or reorder queue items. "
+            text: "Roon's official extension API cannot edit the queue or set favorites. "
                   + "This option uses Roon's internal desktop protocol instead.\n\n"
                   + "That protocol is undocumented and not supported by Roon Labs. "
                   + "A Roon update can break it at any time; Attacca then turns queue "
                   + "editing off by itself and everything else keeps working.\n\n"
-                  + "When on: right-click a queue item to move or remove it."
+                  + "When on: right-click a queue item to move or remove it, "
+                  + "use the heart next to the playing track, save the queue "
+                  + "or the playing track to playlists, tag it, start "
+                  + "Roon Radio from it, and see its signal path."
         }
     }
 

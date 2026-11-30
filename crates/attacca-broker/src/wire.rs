@@ -85,6 +85,24 @@ impl Writer {
         self.flex_int(v)
     }
 
+    /// `IEnumerable<T>` of pre-encoded elements (e.g. inline structs):
+    /// flexInt(bodyLen) + flexInt(count) + elements.
+    pub fn collection(&mut self, elements: &[Vec<u8>]) -> &mut Self {
+        let mut inner = Vec::new();
+        put_flex_int(&mut inner, elements.len() as i32);
+        for e in elements {
+            inner.extend_from_slice(e);
+        }
+        self.flex_int(inner.len() as i32);
+        self.raw(&inner)
+    }
+
+    /// `WriteSooid`: flexInt(len) + bytes.
+    pub fn sooid(&mut self, bytes: &[u8]) -> &mut Self {
+        self.flex_int(bytes.len() as i32);
+        self.raw(bytes)
+    }
+
     /// `IEnumerable<by-ref>`: flexInt(bodyLen) + flexInt(count) + flexLong(oid)*.
     /// Byte-for-byte confirmed against the official client's
     /// `Queue::RemoveItems` by the roon-api-reverse-engineering project.
@@ -97,6 +115,22 @@ impl Writer {
         self.flex_int(inner.len() as i32);
         self.raw(&inner)
     }
+}
+
+/// Encode an inline by-value struct (see `Session::inline_struct`).
+pub fn inline_struct(type_id: u32, fields: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (idx, value) in fields {
+        put_flex_int(&mut body, *idx as i32);
+        body.extend_from_slice(value);
+    }
+    put_flex_int(&mut body, 0);
+    let mut out = Vec::new();
+    put_flex_long(&mut out, 1);
+    put_flex_int(&mut out, type_id as i32);
+    put_flex_int(&mut out, body.len() as i32);
+    out.extend_from_slice(&body);
+    out
 }
 
 /// Bounds-checked cursor over a received body.
@@ -238,6 +272,12 @@ mod tests {
         let mut null = Vec::new();
         put_flex_int(&mut null, -1);
         assert_eq!(Reader::new(&null).string(), Ok(None));
+    }
+
+    #[test]
+    fn inline_struct_layout() {
+        // type 3, member 1 = flexLong(300), terminator
+        assert_eq!(inline_struct(3, &[(1, vec![0x82, 0x2c])]), [0x01, 0x03, 0x04, 0x01, 0x82, 0x2c, 0x00]);
     }
 
     #[test]

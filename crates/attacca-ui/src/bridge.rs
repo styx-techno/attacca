@@ -47,6 +47,12 @@ pub mod qobject {
         #[qproperty(QString, queue_edit_state, cxx_name = "queueEditState")]
         /// Why editing is unavailable (for the UI), else empty.
         #[qproperty(QString, queue_edit_note, cxx_name = "queueEditNote")]
+        /// Favorite state of the playing track (experimental; valid while
+        /// `favorite_known`).
+        #[qproperty(bool, favorite_known, cxx_name = "favoriteKnown")]
+        #[qproperty(bool, track_favorite, cxx_name = "trackFavorite")]
+        #[qproperty(bool, album_favorite, cxx_name = "albumFavorite")]
+        #[qproperty(bool, has_album, cxx_name = "hasAlbum")]
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
@@ -78,6 +84,22 @@ pub mod qobject {
 
         /// Grouping candidates for the selected zone as a JSON array:
         /// [{outputId, name, zoneName, inCurrent, canGroup}, …]
+        /// Writable playlists as a JSON array: [{id, name}, …]
+        #[qsignal]
+        #[cxx_name = "playlistsLoaded"]
+        fn playlists_loaded(self: Pin<&mut App>, playlists_json: QString);
+
+        /// Signal path of the selected zone as JSON:
+        /// {quality, qualityName, steps: [{quality, qualityName, text}, …]}
+        #[qsignal]
+        #[cxx_name = "signalPathLoaded"]
+        fn signal_path_loaded(self: Pin<&mut App>, json: QString);
+
+        /// Tags as a JSON array: [{id, name}, …]
+        #[qsignal]
+        #[cxx_name = "tagsLoaded"]
+        fn tags_loaded(self: Pin<&mut App>, tags_json: QString);
+
         #[qsignal]
         #[cxx_name = "groupInfo"]
         fn group_info(self: Pin<&mut App>, outputs_json: QString);
@@ -164,6 +186,43 @@ pub mod qobject {
         fn clear_upcoming(self: Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name = "saveQueueAsPlaylist"]
+        fn save_queue_as_playlist(self: Pin<&mut Self>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "requestPlaylists"]
+        fn request_playlists(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "addPlayingToPlaylist"]
+        fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString);
+
+        /// Start Roon Radio from the playing track (replaces the queue).
+        #[qinvokable]
+        #[cxx_name = "startRadioFromTrack"]
+        fn start_radio_from_track(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "requestSignalPath"]
+        fn request_signal_path(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "requestTags"]
+        fn request_tags(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "tagPlaying"]
+        fn tag_playing(self: Pin<&mut Self>, tag_id: &QString, album: bool);
+
+        #[qinvokable]
+        #[cxx_name = "toggleTrackFavorite"]
+        fn toggle_track_favorite(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "toggleAlbumFavorite"]
+        fn toggle_album_favorite(self: Pin<&mut Self>);
+
+        #[qinvokable]
         #[cxx_name = "requestGroupInfo"]
         fn request_group_info(self: Pin<&mut Self>);
 
@@ -206,6 +265,10 @@ pub struct AppRust {
     loop_mode: QString,
     queue_edit_state: QString,
     queue_edit_note: QString,
+    favorite_known: bool,
+    track_favorite: bool,
+    album_favorite: bool,
+    has_album: bool,
 }
 
 impl Default for AppRust {
@@ -236,6 +299,10 @@ impl Default for AppRust {
             loop_mode: QString::from("disabled"),
             queue_edit_state: QString::from("off"),
             queue_edit_note: QString::default(),
+            favorite_known: false,
+            track_favorite: false,
+            album_favorite: false,
+            has_album: false,
         }
     }
 }
@@ -348,6 +415,47 @@ impl qobject::App {
 
     pub fn clear_upcoming(self: Pin<&mut Self>) {
         self.send(Cmd::QueueClearUpcoming);
+    }
+
+    pub fn save_queue_as_playlist(self: Pin<&mut Self>, name: &QString) {
+        let name = name.to_string().trim().to_owned();
+        if !name.is_empty() {
+            self.send(Cmd::SaveQueue(name));
+        }
+    }
+
+    pub fn request_playlists(self: Pin<&mut Self>) {
+        self.send(Cmd::ListPlaylists);
+    }
+
+    pub fn add_playing_to_playlist(self: Pin<&mut Self>, playlist_id: &QString) {
+        self.send(Cmd::AddPlayingToPlaylist(playlist_id.to_string()));
+    }
+
+    pub fn start_radio_from_track(self: Pin<&mut Self>) {
+        self.send(Cmd::StartRadio);
+    }
+
+    pub fn request_signal_path(self: Pin<&mut Self>) {
+        self.send(Cmd::SignalPath);
+    }
+
+    pub fn request_tags(self: Pin<&mut Self>) {
+        self.send(Cmd::ListTags);
+    }
+
+    pub fn tag_playing(self: Pin<&mut Self>, tag_id: &QString, album: bool) {
+        self.send(Cmd::TagPlaying { id: tag_id.to_string(), album });
+    }
+
+    pub fn toggle_track_favorite(self: Pin<&mut Self>) {
+        let on = !*self.track_favorite();
+        self.send(Cmd::SetFavorite { album: false, on });
+    }
+
+    pub fn toggle_album_favorite(self: Pin<&mut Self>) {
+        let on = !*self.album_favorite();
+        self.send(Cmd::SetFavorite { album: true, on });
     }
 
     pub fn request_group_info(self: Pin<&mut Self>) {

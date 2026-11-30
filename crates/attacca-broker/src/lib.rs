@@ -17,11 +17,17 @@
 //! (MIT), ported to Rust.
 
 pub mod editor;
+pub mod favorites;
 pub mod frame;
 pub mod graph;
 pub mod handshake;
+pub mod metadata;
+pub mod playlists;
 pub mod queue;
+pub mod radio;
 pub mod session;
+pub mod signal_path;
+pub mod tags;
 pub mod wire;
 
 pub use editor::{Editor, Event, Op, Status, Target};

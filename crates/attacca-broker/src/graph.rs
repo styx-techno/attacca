@@ -202,6 +202,34 @@ impl Graph {
         }
     }
 
+    /// Describe an object and, recursively, what it references (diagnostics).
+    pub fn tree(&self, oid: u64, depth: usize, out: &mut Vec<String>, indent: usize) {
+        out.push(format!("{}{}", "  ".repeat(indent), self.describe(oid)));
+        if depth == 0 || out.len() > 400 {
+            return;
+        }
+        let Some(o) = self.objects.get(&oid) else { return };
+        let mut refs: Vec<u64> = o.fields.0.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
+        if let Some((_, items)) = &o.items {
+            refs.extend(items.iter().take(12).filter_map(Value::as_ref_id));
+        }
+        for r in refs {
+            self.tree(r, depth - 1, out, indent + 1);
+        }
+    }
+
+    /// Objects whose type name contains `needle` (diagnostics).
+    pub fn find_types(&self, needle: &str) -> Vec<u64> {
+        let mut v: Vec<u64> = self
+            .objects
+            .values()
+            .filter(|o| o.type_name.contains(needle))
+            .map(|o| o.oid)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
     pub fn len(&self) -> usize {
         self.objects.len()
     }
