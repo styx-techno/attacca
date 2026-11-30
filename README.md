@@ -20,6 +20,8 @@ flowchart LR
     UI["attacca-ui<br/>Qt 6 / QML"] --> CORE["attacca-core<br/>session + state models"]
     CLI["attacca-cli<br/>debug tool"] --> CORE
     CORE -- "SOOD (UDP 9003) + MOO over WebSocket<br/>official extension API, via roon-api crate" --> ROON[(Roon Core)]
+    UI -. "opt-in, experimental<br/>internal protocol (TCP 9332)" .-> BROKER["attacca-broker"]
+    BROKER -.-> ROON
     ROON -- RAAT --> BRIDGE["Roon Bridge<br/>local audio endpoint"]
 ```
 
@@ -39,6 +41,32 @@ Built on the official API (see [research.md](research.md) for the fully sourced 
 | Artwork, internet radio | Daily Mixes / Home recommendations, metadata editing |
 
 Attacca is honest about being a very capable client, not a 1:1 clone of the native app.
+
+### Experimental: beyond the official API
+
+Some of what the official API cannot do is reachable through Roon's
+*internal* desktop protocol (`Sooloos.Broker.Remoting`, TCP 9332), which was
+publicly reverse-engineered in 2026 by
+[roon-api-reverse-engineering](https://github.com/arthursoares/roon-api-reverse-engineering)
+(MIT). `crates/attacca-broker` is a Rust port of its wire format. Roon's CTO
+[said](https://community.roonlabs.com/t/reverse-engineering-the-roon-desktop-clients-local-protocol-typescript-client-docs/321731)
+Roon does not mind interoperability tinkering, but that the protocol is
+internal, changes often and is not hardened against misbehaving clients.
+Attacca therefore treats it strictly as an add-on:
+
+- **Off by default.** Enable it per machine in the queue panel's ⋯ menu
+  ("Edit queue (experimental)").
+- **Fail-closed.** Attacca checks that the Core looks as expected before
+  offering anything. If a Roon update changes the protocol, the edit actions
+  disappear with a note, and everything built on the official API keeps working.
+- **Write-only.** What you see still comes from the official API; the internal
+  protocol only performs the edit.
+- **Light on the Core.** One short-lived connection, opened on demand and
+  closed after 90 s without edits.
+
+Currently available: **queue editing** — right-click a queue item to play it
+next, move it up or down, or remove it; "Clear upcoming" in the ⋯ menu.
+Tested against Roon 2.75 (build 1727).
 
 ## Requirements
 
@@ -132,6 +160,10 @@ attacca-cli                     # pair + watch zone events
 attacca-cli toggle kitchen      # play/pause a zone by name substring
 ```
 
+The `x-…` commands (`x-zones`, `x-queue`, `x-move`, `x-remove`, `x-clear`)
+use the experimental internal protocol and need no pairing; `queue ZONE`
+prints the same queue via the official API for comparison.
+
 Useful when the app cannot find your Core: `discover` shows whether SOOD
 replies are arriving at all, which is the usual failure when a Roon Bridge on
 the same machine is holding the discovery port.
@@ -171,6 +203,6 @@ no-cmake-calls=true
 
 ## Legal
 
-Attacca is an independent community project, not affiliated with, endorsed by, or supported by Roon Labs LLC or Harman International. "Roon" is a trademark of Roon Labs LLC. Attacca uses only Roon's publicly published extension API and does not redistribute any Roon software. A Roon subscription and a Roon Core on your network are required.
+Attacca is an independent community project, not affiliated with, endorsed by, or supported by Roon Labs LLC or Harman International. "Roon" is a trademark of Roon Labs LLC. By default Attacca uses only Roon's publicly published extension API; the opt-in experimental features use Roon's internal protocol for interoperability, as described above. Attacca does not redistribute any Roon software. A Roon subscription and a Roon Core on your network are required.
 
 License: [MIT](LICENSE).

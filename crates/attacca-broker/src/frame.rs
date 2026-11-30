@@ -79,14 +79,9 @@ impl FrameParser {
         self.buf.extend_from_slice(chunk);
         let mut frames = Vec::new();
         let mut consumed = 0;
-        loop {
-            match parse_one(&self.buf[consumed..])? {
-                Some((frame, used)) => {
-                    consumed += used;
-                    frames.push(frame);
-                }
-                None => break,
-            }
+        while let Some((frame, used)) = parse_one(&self.buf[consumed..])? {
+            consumed += used;
+            frames.push(frame);
         }
         self.buf.drain(..consumed);
         Ok(frames)
