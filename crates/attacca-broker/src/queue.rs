@@ -85,6 +85,41 @@ pub async fn probe(session: &Session) -> Result<usize, Error> {
     Ok(session.with_graph(|g| g.objects_of("Zone").count()))
 }
 
+/// `Queue::ItemsQuery`, described — diagnostics only.
+pub async fn items_query_diag(session: &Session, zone_id: &str) -> Result<String, Error> {
+    let queue = queue_oid(session, zone_id)?;
+    let res = session
+        .call(
+            queue,
+            &sig(&format!(
+                "ItemsQuery(Base.ResultCallback<{API}.Query<{API}.TransportItem>>)"
+            )),
+            &[],
+        )
+        .await?;
+    let ret = session.decode_return(&res.payload)?;
+    session
+        .settle(Duration::from_millis(500), Duration::from_secs(3))
+        .await;
+    Ok(match ret {
+        Value::Ref(oid) => session.with_graph(|g| {
+            let mut out = g.describe(oid);
+            if let Some((_, items)) = g.object(oid).and_then(|o| o.items.as_ref()) {
+                for it in items.iter().take(5).filter_map(Value::as_ref_id) {
+                    out.push_str(&format!("\n    {}", g.describe(it)));
+                }
+            }
+            out
+        }),
+        other => format!("{other:?}"),
+    })
+}
+
+/// Describe objects by id, for diagnostics.
+pub fn describe(session: &Session, oids: &[u64]) -> Vec<String> {
+    session.with_graph(|g| oids.iter().map(|o| g.describe(*o)).collect())
+}
+
 /// Full description of each zone object, for diagnostics.
 pub fn describe_zones(session: &Session) -> Vec<String> {
     session.with_graph(|g| g.objects_of("Zone").map(|z| g.describe(z.oid)).collect())
@@ -122,29 +157,16 @@ fn queue_oid(session: &Session, zone_id: &str) -> Result<u64, Error> {
 pub async fn items(session: &Session, zone_id: &str) -> Result<Vec<QueueEntry>, Error> {
     let queue = queue_oid(session, zone_id)?;
     let res = session.call(queue, &get_items_sig(), &[]).await?;
-    if res.payload.is_empty() {
-        // Seen for an empty queue: no return value at all.
-        return Ok(Vec::new());
-    }
-    let ret = session.decode_return(&res.payload)?;
-    tracing::debug!("broker: GetItems returned {ret:?}");
-    let list = match &ret {
-        Value::Ref(oid) => *oid,
-        Value::Null => return Ok(Vec::new()),
-        other => return Err(Error::Protocol(format!("GetItems returned {other:?}"))),
-    };
-    // The list's contents may follow the answer as a separate push.
-    let has_items = |g: &Graph| g.object(list).is_some_and(|o| o.items.is_some());
-    if !session.wait_for(Duration::from_secs(2), has_items).await {
-        let what = session.with_graph(|g| g.describe(list));
-        return Err(Error::Protocol(format!("GetItems: list not decodable: {what}")));
+    let refs = session
+        .with_graph(|g| g.decode_list_return(&res.payload))
+        .map_err(|e| Error::Protocol(format!("GetItems: {e}")))?;
+    // Item objects the session has not seen yet may be pushed right after.
+    if let Some(first) = refs.first().and_then(Value::as_ref_id) {
+        session
+            .wait_for(Duration::from_millis(1500), |g| g.object(first).is_some())
+            .await;
     }
     session.with_graph(|g| {
-        let refs = g
-            .object(list)
-            .and_then(|o| o.items.as_ref())
-            .map(|(_, items)| items.clone())
-            .unwrap_or_default();
         let entries: Vec<QueueEntry> = refs
             .iter()
             .filter_map(Value::as_ref_id)

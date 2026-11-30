@@ -427,6 +427,24 @@ impl Graph {
     pub fn decode_return(&self, payload: &[u8]) -> Result<Value, WireError> {
         self.read_value(&mut Reader::new(payload), PropertyType::Object)
     }
+
+    /// Decode an `IList<T>` / `IEnumerable<T>` return value of by-ref or
+    /// struct elements: `flexInt(bodyLen) + flexInt(count) + Object*` — the
+    /// same framing as collection arguments. Seen live for
+    /// `Queue::GetItems` on Roon 2.75 (an empty queue is `01 00`).
+    pub fn decode_list_return(&self, payload: &[u8]) -> Result<Vec<Value>, WireError> {
+        let mut r = Reader::new(payload);
+        let len = r.integer()?;
+        let len = usize::try_from(len).map_err(|_| WireError::BadLength(len))?;
+        let mut body = Reader::new(r.bytes(len)?);
+        let count = body.integer()?;
+        let count = usize::try_from(count).map_err(|_| WireError::BadLength(count))?;
+        let mut out = Vec::with_capacity(count.min(100_000));
+        for _ in 0..count {
+            out.push(self.read_value(&mut body, PropertyType::Object)?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +541,19 @@ mod tests {
         assert_eq!(item.fields.get("IsCurrent").unwrap().as_bool(), Some(true));
 
         assert_eq!(g.decode_return(&[60]).unwrap(), Value::Ref(60));
+    }
+
+    #[test]
+    fn list_return_as_seen_live() {
+        let g = Graph::default();
+        assert_eq!(g.decode_list_return(&[0x01, 0x00]).unwrap(), vec![]);
+        // len 7, count 2, refs 42216 and 39636 (bytes from a Roon 2.75 reply)
+        let p = [0x07, 0x02, 0x82, 0xc9, 0x68, 0x82, 0xb5, 0x54];
+        assert_eq!(
+            g.decode_list_return(&p).unwrap(),
+            vec![Value::Ref(42216), Value::Ref(39636)]
+        );
+        assert!(g.decode_list_return(&[0x07, 0x02, 0x82]).is_err());
     }
 
     #[test]

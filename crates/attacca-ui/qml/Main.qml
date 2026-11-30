@@ -35,6 +35,9 @@ ApplicationWindow {
     property bool gridMode: false
     property string activeNav: ""
     property bool queueOpen: false
+    // Opt-in: queue editing through Roon's internal (unofficial) protocol.
+    property bool experimentalQueue: false
+    readonly property bool canEditQueue: app.queueEditState === "ready"
     property bool npOpen: false
 
     // At the browse root the sidebar already lists every section, so repeating
@@ -47,6 +50,7 @@ ApplicationWindow {
         property alias windowWidth: root.width
         property alias windowHeight: root.height
         property alias queueOpen: root.queueOpen
+        property alias experimentalQueue: root.experimentalQueue
     }
 
     Shortcut {
@@ -86,7 +90,10 @@ ApplicationWindow {
 
     App {
         id: app
-        Component.onCompleted: app.start()
+        Component.onCompleted: {
+            app.start()
+            app.setExperimental(root.experimentalQueue)
+        }
 
         onBrowseReset: (title, level, count, isSearch) => {
             browseModel.clear()
@@ -758,6 +765,38 @@ ApplicationWindow {
                         color: root.textDim
                     }
                     ToolButton {
+                        id: queueMenuButton
+                        text: "\u22ef"
+                        font.pixelSize: 16
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Queue options"
+                        onClicked: queueOptionsMenu.open()
+
+                        Menu {
+                            id: queueOptionsMenu
+                            y: queueMenuButton.height
+
+                            MenuItem {
+                                text: "Edit queue (experimental)"
+                                checkable: true
+                                checked: root.experimentalQueue
+                                onTriggered: {
+                                    if (root.experimentalQueue) {
+                                        root.experimentalQueue = false
+                                        app.setExperimental(false)
+                                    } else {
+                                        experimentalDialog.open()
+                                    }
+                                }
+                            }
+                            MenuItem {
+                                text: "Clear upcoming"
+                                enabled: root.canEditQueue && queueModel.count > 1
+                                onTriggered: app.clearUpcoming()
+                            }
+                        }
+                    }
+                    ToolButton {
                         icon.source: "qrc:/icons/forward.svg"
                         icon.width: 18
                         icon.height: 18
@@ -772,6 +811,21 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     height: 1
                     color: root.lineColor
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.margins: 10
+                    visible: root.experimentalQueue && app.queueEditState !== "ready"
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                    color: root.textDim
+                    text: app.queueEditState === "connecting"
+                          ? "Connecting for queue editing\u2026"
+                          : app.queueEditState === "unavailable"
+                            ? "Queue editing is unavailable with this Roon version. "
+                              + "Everything else works as usual. (" + app.queueEditNote + ")"
+                            : ""
                 }
 
                 Item {
@@ -789,8 +843,49 @@ ApplicationWindow {
                         ScrollBar.vertical: ScrollBar {}
 
                         delegate: ItemDelegate {
+                            id: queueDelegate
                             width: queueList.width
                             onClicked: app.playFromHere(model.queueItemId)
+
+                            // Right-click: edit actions (experimental, opt-in).
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                enabled: root.canEditQueue
+                                onTapped: queueItemMenu.popup()
+                            }
+
+                            Menu {
+                                id: queueItemMenu
+
+                                MenuItem {
+                                    text: "Play from here"
+                                    onTriggered: app.playFromHere(model.queueItemId)
+                                }
+                                MenuItem {
+                                    text: "Play next"
+                                    enabled: index > 1
+                                    onTriggered: app.moveQueueItem(model.queueItemId,
+                                                                   queueModel.get(0).queueItemId, true)
+                                }
+                                MenuItem {
+                                    text: "Move up"
+                                    enabled: index > 1
+                                    onTriggered: app.moveQueueItem(model.queueItemId,
+                                                                   queueModel.get(index - 1).queueItemId, false)
+                                }
+                                MenuItem {
+                                    text: "Move down"
+                                    enabled: index > 0 && index < queueModel.count - 1
+                                    onTriggered: app.moveQueueItem(model.queueItemId,
+                                                                   queueModel.get(index + 1).queueItemId, true)
+                                }
+                                MenuSeparator {}
+                                MenuItem {
+                                    text: "Remove from queue"
+                                    enabled: index > 0
+                                    onTriggered: app.removeQueueItem(model.queueItemId)
+                                }
+                            }
 
                             contentItem: RowLayout {
                                 spacing: 10
@@ -872,8 +967,10 @@ ApplicationWindow {
                             wrapMode: Text.WordWrap
                             font.pixelSize: 11
                             color: root.textOff
-                            text: "Roon's API allows jumping within the queue, "
-                                  + "but not adding, removing or reordering."
+                            text: root.canEditQueue
+                                  ? "Add music from the library to fill the queue."
+                                  : "Roon's API allows jumping within the queue, "
+                                    + "but not adding, removing or reordering."
                         }
                     }
 
@@ -1425,6 +1522,31 @@ ApplicationWindow {
     }
 
     // ═══════════════════════════ Group zones dialog ════════════════════════
+    Dialog {
+        id: experimentalDialog
+        modal: true
+        title: "Edit queue (experimental)"
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 48)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        onAccepted: {
+            root.experimentalQueue = true
+            app.setExperimental(true)
+        }
+
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Roon's official extension API cannot remove or reorder queue items. "
+                  + "This option uses Roon's internal desktop protocol instead.\n\n"
+                  + "That protocol is undocumented and not supported by Roon Labs. "
+                  + "A Roon update can break it at any time; Attacca then turns queue "
+                  + "editing off by itself and everything else keeps working.\n\n"
+                  + "When on: right-click a queue item to move or remove it."
+        }
+    }
+
     Dialog {
         id: groupDialog
         modal: true

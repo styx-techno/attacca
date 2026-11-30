@@ -23,7 +23,8 @@ COMMANDS:
 EXPERIMENTAL (Roon's internal protocol on TCP 9332 — may break with any
 Roon update; no pairing needed, the Core is found via SOOD):
     x-zones [-v]       List zones as the internal protocol sees them (-v: all fields)
-    x-queue ZONE       Print a zone's queue with TransportItemIds
+    x-queue ZONE [-v]  Print a zone's queue with TransportItemIds (-v: diagnostics)
+    x-obj OID…         Describe objects of the internal graph by handle
     x-remove ZONE ID…  Remove queue items (ids as printed by `queue`)
     x-move ZONE ID before|after ID
                        Move a queue item relative to another
@@ -322,7 +323,7 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
     let print_queue = |entries: &[q::QueueEntry]| {
         for e in entries {
             let id = e.id.map_or("?".into(), |v| v.to_string());
-            println!("  {:>8}{}", id, if e.is_current { "  (current)" } else { "" });
+            println!("  {:>8}  oid {}{}", id, e.oid, if e.is_current { "  (current)" } else { "" });
         }
     };
 
@@ -337,7 +338,27 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
                 }
             }
         }
-        "x-queue" => print_queue(&q::items(&session, &zone_id()?).await?),
+        "x-obj" => {
+            for d in q::describe(&session, &ids(&command[1..])?) {
+                println!("  {d}");
+            }
+        }
+        "x-queue" => {
+            let z = zone_id()?;
+            let entries = q::items(&session, &z).await?;
+            println!("{} item(s)", entries.len());
+            print_queue(&entries[..entries.len().min(30)]);
+            if command.get(2).map(String::as_str) == Some("-v") {
+                let first: Vec<u64> = entries.iter().take(5).map(|e| e.oid).collect();
+                for d in q::describe(&session, &first) {
+                    println!("  {d}");
+                }
+                match q::items_query_diag(&session, &z).await {
+                    Ok(d) => println!("  ItemsQuery: {d}"),
+                    Err(e) => println!("  ItemsQuery failed: {e}"),
+                }
+            }
+        }
         "x-remove" => {
             let z = zone_id()?;
             q::remove(&session, &z, &ids(&command[2..])?).await?;
