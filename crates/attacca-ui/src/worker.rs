@@ -56,6 +56,8 @@ pub enum Cmd {
     RunAction(String),
     /// The action popup closed without a choice.
     DismissActions,
+    /// Play an item now, through its action list, without showing it.
+    PlayNow(String),
 }
 
 const PAGE_SIZE: u32 = 100;
@@ -391,8 +393,17 @@ impl BrowseCtx {
                 let level = list.level as i32;
                 let count = list.count as i32;
                 let in_search = self.hierarchy == "search";
+                let subtitle = list.subtitle.clone().unwrap_or_default();
+                let image_key = list.image_key.clone().unwrap_or_default();
                 push(qt, move |mut app| {
-                    app.as_mut().browse_reset(QString::from(&title), level, count, in_search);
+                    app.as_mut().browse_reset(
+                        QString::from(&title),
+                        level,
+                        count,
+                        in_search,
+                        QString::from(&subtitle),
+                        QString::from(&image_key),
+                    );
                 });
                 self.load_page(qt).await?;
             }
@@ -583,6 +594,62 @@ impl BrowseCtx {
                 }
             }
             Err(e) => tracing::warn!("action failed: {e}"),
+        }
+        self.leave_actions(zone_id).await;
+        push(qt, |mut app| app.as_mut().set_browse_busy(false));
+    }
+
+    /// "Play Now" for an item without showing anything: open its action
+    /// list (directly, or via the "Play …" entry at the top of an album or
+    /// artist), run Play Now, and pop back to the list on screen.
+    async fn play_now(&mut self, qt: &CxxQtThread<App>, key: String, zone_id: Option<String>) {
+        self.leave_actions(zone_id.clone()).await;
+        self.saved = Some((self.count, self.loaded, self.level));
+        push(qt, |mut app| app.as_mut().set_browse_busy(true));
+        let played: anyhow::Result<()> = async {
+            let browse = |key: String| BrowseOptions {
+                hierarchy: Some(self.hierarchy.clone()),
+                item_key: Some(key),
+                zone_or_output_id: zone_id.clone(),
+                ..Default::default()
+            };
+            let first_page = || LoadOptions {
+                hierarchy: Some(self.hierarchy.clone()),
+                offset: Some(0),
+                count: Some(50),
+                ..Default::default()
+            };
+            let mut result = self.svc.browse(browse(key)).await?;
+            let is_actions =
+                |r: &BrowseResult| r.list.as_ref().and_then(|l| l.hint.as_deref()) == Some("action_list");
+            if result.action == "list" && !is_actions(&result) {
+                let items = self.svc.load(first_page()).await?.items;
+                let play = items
+                    .iter()
+                    .find(|it| it.hint.as_deref() == Some("action_list"))
+                    .and_then(|it| it.item_key.clone())
+                    .ok_or_else(|| anyhow::anyhow!("nothing to play here"))?;
+                result = self.svc.browse(browse(play)).await?;
+            }
+            if !is_actions(&result) {
+                anyhow::bail!("no actions for this item");
+            }
+            let actions = self.svc.load(first_page()).await?.items;
+            let action = actions
+                .iter()
+                .find(|it| it.title == "Play Now")
+                .or_else(|| actions.first())
+                .and_then(|it| it.item_key.clone())
+                .ok_or_else(|| anyhow::anyhow!("no Play Now"))?;
+            let done = self.svc.browse(browse(action)).await?;
+            if done.action == "message" {
+                self.apply(qt, done).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = played {
+            tracing::warn!("play now failed: {e}");
         }
         self.leave_actions(zone_id).await;
         push(qt, |mut app| app.as_mut().set_browse_busy(false));
@@ -1378,6 +1445,10 @@ async fn session(
                     }
                     Cmd::RunAction(key) => {
                         browse.run_action(qt, key, sel_id.clone()).await;
+                        Ok(())
+                    }
+                    Cmd::PlayNow(key) => {
+                        browse.play_now(qt, key, sel_id.clone()).await;
                         Ok(())
                     }
                     Cmd::DismissActions => {

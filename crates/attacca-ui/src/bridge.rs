@@ -56,10 +56,20 @@ pub mod qobject {
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
-        /// clear its model. `in_search` marks the search hierarchy.
+        /// clear its model. `in_search` marks the search hierarchy;
+        /// `subtitle` and `image_key` describe the list itself (an album's
+        /// artist and cover, an artist's picture), empty when absent.
         #[qsignal]
         #[cxx_name = "browseReset"]
-        fn browse_reset(self: Pin<&mut App>, title: QString, level: i32, count: i32, in_search: bool);
+        fn browse_reset(
+            self: Pin<&mut App>,
+            title: QString,
+            level: i32,
+            count: i32,
+            in_search: bool,
+            subtitle: QString,
+            image_key: QString,
+        );
 
         /// A JSON array of items to append to the browse model:
         /// [{title, subtitle, imageKey, itemKey, hint}, …]
@@ -172,6 +182,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "dismissActions"]
         fn dismiss_actions(self: Pin<&mut Self>);
+
+        /// Play an item right away (Roon's "Play Now"), e.g. an album tile
+        /// or the album page's play button, without opening a popup.
+        #[qinvokable]
+        #[cxx_name = "playNow"]
+        fn play_now(self: Pin<&mut Self>, item_key: &QString);
 
         #[qinvokable]
         fn search(self: Pin<&mut Self>, text: &QString);
@@ -421,6 +437,10 @@ impl qobject::App {
 
     pub fn dismiss_actions(self: Pin<&mut Self>) {
         self.send(Cmd::DismissActions);
+    }
+
+    pub fn play_now(self: Pin<&mut Self>, item_key: &QString) {
+        self.send(Cmd::PlayNow(item_key.to_string()));
     }
 
     pub fn search(self: Pin<&mut Self>, text: &QString) {

@@ -33,6 +33,16 @@ ApplicationWindow {
     property int browseCount: 0
     property bool inSearch: false
     property bool gridMode: false
+    // What the shown list itself is: an album's artist and cover, an
+    // artist's picture. Album and artist pages get Roon's header layout.
+    property string browseSubtitle: ""
+    property string browseImage: ""
+    // "album", "artist" or "" for a plain list.
+    property string pageKind: ""
+    // The page's own "Play Album"/"Play Artist" entry, lifted out of the
+    // list into the header's buttons (counted in browseSkipped).
+    property string playKey: ""
+    property int browseSkipped: 0
     property string activeNav: ""
     property bool queueOpen: false
     // Opt-in: queue editing through Roon's internal (unofficial) protocol.
@@ -117,8 +127,13 @@ ApplicationWindow {
             app.setExperimental(root.experimentalQueue)
         }
 
-        onBrowseReset: (title, level, count, isSearch) => {
+        onBrowseReset: (title, level, count, isSearch, subtitle, imageKey) => {
             browseModel.clear()
+            root.browseSubtitle = subtitle
+            root.browseImage = imageKey
+            root.pageKind = ""
+            root.playKey = ""
+            root.browseSkipped = 0
             root.browseTitle = title
             root.browseLevel = level
             root.browseCount = count
@@ -134,8 +149,19 @@ ApplicationWindow {
         }
 
         onBrowseItems: json => {
-            const items = JSON.parse(json)
-            const firstBatch = browseModel.count === 0
+            let items = JSON.parse(json)
+            const firstBatch = browseModel.count === 0 && root.browseSkipped === 0
+
+            // An album or artist opens with a "Play Album"/"Play Artist"
+            // entry; Roon shows that as buttons in a header, not a row.
+            if (firstBatch && items.length > 0 && root.browseLevel > 0
+                    && items[0].hint === "action_list"
+                    && items[0].title.indexOf("Play ") === 0) {
+                root.playKey = items[0].itemKey
+                root.browseSkipped = 1
+                items = items.slice(1)
+            }
+
             for (const it of items)
                 browseModel.append(it)
 
@@ -146,6 +172,8 @@ ApplicationWindow {
                         withArt++
                 root.gridMode = app.imageBase.toString() !== ""
                         && withArt / items.length >= 0.5
+                if (root.playKey !== "")
+                    root.pageKind = root.gridMode ? "artist" : "album"
             }
         }
 
@@ -305,7 +333,7 @@ ApplicationWindow {
     }
 
     function maybeLoadMore() {
-        if (browseModel.count < root.browseCount && !app.browseBusy)
+        if (browseModel.count + root.browseSkipped < root.browseCount && !app.browseBusy)
             app.loadMore()
     }
 
@@ -350,6 +378,171 @@ ApplicationWindow {
             view.contentY = clamp(view.contentY - dy)
         }
         event.accepted = true
+    }
+
+    function countText(n, one, many) {
+        return Number(n).toLocaleString(Qt.locale(), "f", 0) + " " + (n === 1 ? one : many)
+    }
+
+    // Track rows on an album page come as "3. Title"; split off the number
+    // so it can sit in its own column like in Roon.
+    function trackParts(title) {
+        const m = /^(\d+)\.\s+(.*)$/.exec(title)
+        return m ? { number: m[1], title: m[2] } : { number: "", title: title }
+    }
+
+    // ── Page header: Roon's album/artist layout, or a large title ──
+    // A Component, not an inline component: those can't see this file's ids.
+    Component {
+        id: pageHeaderBody
+        Item {
+            readonly property bool rich: root.pageKind !== ""
+            implicitHeight: rich ? hero.implicitHeight + 40 : plain.implicitHeight + 28
+
+            // Album / artist: artwork left, text and play buttons right.
+            RowLayout {
+                id: hero
+                visible: parent.rich
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                anchors.margins: 16
+                anchors.topMargin: 22
+                spacing: 24
+
+                Rectangle {
+                    Layout.preferredWidth: root.pageKind === "artist" ? 168 : 216
+                    Layout.preferredHeight: Layout.preferredWidth
+                    Layout.alignment: Qt.AlignTop
+                    radius: root.pageKind === "artist" ? width / 2 : 4
+                    color: "#191920"
+                    clip: true
+
+                    Image {
+                        id: heroArt
+                        anchors.fill: parent
+                        source: root.thumb(root.browseImage, 480)
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        visible: root.pageKind !== "artist"
+                    }
+                    // Round artist picture, as in Roon.
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: heroArt
+                        visible: root.pageKind === "artist"
+                        maskEnabled: true
+                        maskSource: heroMask
+                    }
+                    Item {
+                        id: heroMask
+                        anchors.fill: parent
+                        layer.enabled: true
+                        visible: false
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width / 2
+                        }
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        source: root.pageKind === "artist" ? "qrc:/icons/artist.svg"
+                                                           : "qrc:/icons/album.svg"
+                        sourceSize.width: 48
+                        sourceSize.height: 48
+                        opacity: 0.15
+                        visible: root.browseImage === ""
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 6
+
+                    Label {
+                        text: root.pageKind === "artist" ? "ARTIST" : "ALBUM"
+                        font.pixelSize: 11
+                        font.bold: true
+                        font.letterSpacing: 1.2
+                        color: root.textDim
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.browseTitle
+                        font.pixelSize: 30
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.browseSubtitle
+                        font.pixelSize: 16
+                        color: "#c9cad4"
+                        elide: Text.ElideRight
+                        visible: text !== ""
+                    }
+                    Label {
+                        text: root.pageKind === "artist"
+                              ? root.countText(browseModel.count, "album", "albums")
+                              : root.countText(browseModel.count, "track", "tracks")
+                        font.pixelSize: 12
+                        color: root.textDim
+                    }
+
+                    RowLayout {
+                        Layout.topMargin: 10
+                        spacing: 8
+
+                        Button {
+                            text: "Play now"
+                            icon.source: "qrc:/icons/play.svg"
+                            icon.width: 16
+                            icon.height: 16
+                            icon.color: "#101014"
+                            Material.background: root.Material.accent
+                            Material.foreground: "#101014"
+                            onClicked: app.playNow(root.playKey)
+                        }
+                        // Everything else Roon offers for it (Add Next, Queue,
+                        // Start Radio, Shuffle, …) in the usual popup.
+                        Button {
+                            text: "\u22ef"
+                            flat: true
+                            ToolTip.visible: hovered
+                            ToolTip.text: "More options"
+                            onClicked: app.browseInto(root.playKey)
+                        }
+                    }
+                }
+            }
+
+            // Any other list: large title with the item count, like Roon's
+            // "Albums · 1,964".
+            RowLayout {
+                id: plain
+                visible: !parent.rich
+                anchors { left: parent.left; right: parent.right; top: parent.top }
+                anchors.margins: 16
+                anchors.topMargin: 18
+                spacing: 12
+
+                Label {
+                    text: root.browseTitle
+                    font.pixelSize: 26
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: parent.width * 0.7
+                }
+                Label {
+                    Layout.alignment: Qt.AlignBaseline
+                    text: root.countText(root.browseCount - root.browseSkipped, "item", "items")
+                    font.pixelSize: 13
+                    color: root.textDim
+                }
+                Item { Layout.fillWidth: true }
+            }
+        }
     }
 
     // ══════════════════════════════ Main shell ═════════════════════════════
@@ -571,7 +764,7 @@ ApplicationWindow {
                         Label {
                             Layout.fillWidth: true
                             Layout.leftMargin: 6
-                            text: root.browseTitle
+                            text: root.atRoot || root.inSearch ? root.browseTitle : ""
                             font.pixelSize: 17
                             font.bold: true
                             elide: Text.ElideRight
@@ -661,6 +854,7 @@ ApplicationWindow {
                         cellHeight: cellWidth + 46
                         onAtYEndChanged: if (atYEnd) maybeLoadMore()
                         onDraggingChanged: if (dragging) gridAnim.stop()
+                        header: Component { Loader { width: grid.width; sourceComponent: pageHeaderBody } }
 
                         ScrollBar.vertical: ScrollBar {}
 
@@ -702,14 +896,6 @@ ApplicationWindow {
                                         opacity: tileHover.hovered ? 0.35 : 0
                                         Behavior on opacity { NumberAnimation { duration: 120 } }
                                     }
-                                    Image {
-                                        anchors.centerIn: parent
-                                        source: "qrc:/icons/play.svg"
-                                        sourceSize.width: 40
-                                        sourceSize.height: 40
-                                        opacity: tileHover.hovered ? 0.92 : 0
-                                        Behavior on opacity { NumberAnimation { duration: 120 } }
-                                    }
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -731,6 +917,25 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: if (model.itemKey !== "") app.browseInto(model.itemKey)
+                            }
+
+                            // Roon's hover play button plays the album
+                            // straight away; the rest of the tile opens it.
+                            RoundButton {
+                                x: (parent.width - width) / 2
+                                y: 8 + (parent.width - 16 - height) / 2
+                                implicitWidth: 52
+                                implicitHeight: 52
+                                visible: tileHover.hovered && model.itemKey !== ""
+                                         && (model.hint === "list" || model.hint === "action_list")
+                                icon.source: "qrc:/icons/play.svg"
+                                icon.width: 22
+                                icon.height: 22
+                                icon.color: "#101014"
+                                Material.background: root.Material.accent
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Play now"
+                                onClicked: app.playNow(model.itemKey)
                             }
                         }
                     }
@@ -770,15 +975,48 @@ ApplicationWindow {
                         model: root.gridMode ? null : browseModel
                         onAtYEndChanged: if (atYEnd) maybeLoadMore()
                         onDraggingChanged: if (dragging) listAnim.stop()
+                        header: Component { Loader { width: list.width; sourceComponent: pageHeaderBody } }
 
                         ScrollBar.vertical: ScrollBar {}
 
                         delegate: ItemDelegate {
+                            id: row
                             width: list.width
                             onClicked: if (model.itemKey !== "") app.browseInto(model.itemKey)
+                            readonly property var parts: root.pageKind === "album"
+                                                         ? root.trackParts(model.title) : null
+                            readonly property bool playable: model.hint === "action_list"
+                                                             || model.hint === "list"
 
                             contentItem: RowLayout {
                                 spacing: 12
+
+                                // Album pages: track number column that
+                                // turns into a play button on hover.
+                                Item {
+                                    implicitWidth: 28
+                                    implicitHeight: 36
+                                    visible: row.parts !== null
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: row.parts ? row.parts.number : ""
+                                        font.pixelSize: 13
+                                        color: root.textDim
+                                        visible: !row.hovered
+                                    }
+                                    ToolButton {
+                                        anchors.centerIn: parent
+                                        visible: row.hovered && row.playable
+                                        icon.source: "qrc:/icons/play.svg"
+                                        icon.width: 16
+                                        icon.height: 16
+                                        icon.color: "#f0f0f5"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Play now"
+                                        onClicked: app.playNow(model.itemKey)
+                                    }
+                                }
 
                                 Rectangle {
                                     implicitWidth: 40
@@ -801,7 +1039,7 @@ ApplicationWindow {
 
                                     Label {
                                         Layout.fillWidth: true
-                                        text: model.title
+                                        text: row.parts ? row.parts.title : model.title
                                         font.pixelSize: 14
                                         elide: Text.ElideRight
                                     }

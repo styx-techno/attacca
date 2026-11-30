@@ -60,6 +60,8 @@ pub struct BrowseList {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
     pub count: u32,
     #[serde(default)]
     pub level: u32,
