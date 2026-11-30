@@ -53,6 +53,9 @@ pub mod qobject {
         #[qproperty(bool, track_favorite, cxx_name = "trackFavorite")]
         #[qproperty(bool, album_favorite, cxx_name = "albumFavorite")]
         #[qproperty(bool, has_album, cxx_name = "hasAlbum")]
+        /// Every zone for the zone picker, as JSON, in zoneList order:
+        /// [{name, state, nowPlaying, volume (or null), outputs}, …]
+        #[qproperty(QString, zone_details, cxx_name = "zoneDetails")]
         type App = super::AppRust;
 
         /// Emitted when the browse view changes to a new list; the UI should
@@ -330,6 +333,7 @@ pub struct AppRust {
     track_favorite: bool,
     album_favorite: bool,
     has_album: bool,
+    zone_details: QString,
 }
 
 impl Default for AppRust {
@@ -364,6 +368,7 @@ impl Default for AppRust {
             track_favorite: false,
             album_favorite: false,
             has_album: false,
+            zone_details: QString::from("[]"),
         }
     }
 }

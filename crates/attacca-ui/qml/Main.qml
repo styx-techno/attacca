@@ -1406,7 +1406,8 @@ ApplicationWindow {
                         }
                         Image {
                             anchors.centerIn: parent
-                            source: "qrc:/icons/chevron_up.svg"
+                            source: root.npOpen ? "qrc:/icons/chevron_down.svg"
+                                                : "qrc:/icons/chevron_up.svg"
                             sourceSize.width: 22
                             sourceSize.height: 22
                             opacity: artHover.hovered ? 0.95 : 0
@@ -1416,7 +1417,7 @@ ApplicationWindow {
                             id: artHover
                             cursorShape: Qt.PointingHandCursor
                         }
-                        TapHandler { onTapped: root.npOpen = true }
+                        TapHandler { onTapped: root.npOpen = !root.npOpen }
                     }
 
                     ColumnLayout {
@@ -1526,6 +1527,17 @@ ApplicationWindow {
                                         : app.loopMode === "loop_one" ? "Repeat track" : "Repeat off"
                             onClicked: app.cycleLoop()
                         }
+
+                        ToolButton {
+                            icon.source: "qrc:/icons/radio.svg"
+                            icon.width: 17
+                            icon.height: 17
+                            icon.color: app.autoRadio ? root.Material.accent : "#6a6b75"
+                            ToolTip.visible: hovered
+                            ToolTip.text: app.autoRadio ? "Roon Radio on \u2014 keeps playing after the queue"
+                                                        : "Roon Radio off"
+                            onClicked: app.toggleRadio()
+                        }
                     }
 
                     RowLayout {
@@ -1600,16 +1612,6 @@ ApplicationWindow {
                         onClicked: root.queueOpen = !root.queueOpen
                     }
 
-                    ToolButton {
-                        icon.source: "qrc:/icons/link.svg"
-                        icon.width: 18
-                        icon.height: 18
-                        icon.color: "#c9cad4"
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Group zones"
-                        onClicked: app.requestGroupInfo()
-                    }
-
                     // Zone picker, in Roon's bottom-right corner position
                     ItemDelegate {
                         id: zoneButton
@@ -1639,27 +1641,144 @@ ApplicationWindow {
                             }
                         }
 
-                        Menu {
+                        // Roon's zone picker: every zone with what it is
+                        // playing, the volume of the selected one, and
+                        // grouping, in one panel above the button.
+                        Popup {
                             id: zoneMenu
-                            y: -height - 4
+                            readonly property var zones: JSON.parse(app.zoneDetails)
+                            width: 340
+                            x: zoneButton.width - width
+                            y: -height - 6
+                            padding: 8
 
-                            Repeater {
-                                model: app.zoneList
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 2
 
-                                MenuItem {
-                                    required property int index
-                                    required property string modelData
-                                    text: modelData
-                                    checkable: true
-                                    checked: index === app.zoneIndex
-                                    onTriggered: app.selectZone(index)
+                                Label {
+                                    Layout.margins: 8
+                                    text: "ZONES"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    font.letterSpacing: 1.2
+                                    color: root.textDim
                                 }
-                            }
 
-                            MenuSeparator {}
-                            MenuItem {
-                                text: "Play to this computer…"
-                                onTriggered: bridgeWizard.open()
+                                Repeater {
+                                    model: zoneMenu.zones
+
+                                    ItemDelegate {
+                                        id: zoneRowItem
+                                        required property int index
+                                        required property var modelData
+                                        readonly property bool current: index === app.zoneIndex
+                                        Layout.fillWidth: true
+                                        highlighted: current
+                                        onClicked: {
+                                            app.selectZone(index)
+                                            zoneMenu.close()
+                                        }
+
+                                        contentItem: RowLayout {
+                                            spacing: 12
+
+                                            Image {
+                                                source: "qrc:/icons/speaker.svg"
+                                                sourceSize.width: 18
+                                                sourceSize.height: 18
+                                                opacity: zoneRowItem.current ? 0.95 : 0.5
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 0
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: zoneRowItem.modelData.name
+                                                    font.pixelSize: 14
+                                                    font.bold: zoneRowItem.current
+                                                    color: zoneRowItem.current ? root.Material.accent : "#e8e8ee"
+                                                    elide: Text.ElideRight
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: zoneRowItem.modelData.nowPlaying !== ""
+                                                          ? zoneRowItem.modelData.nowPlaying : "Nothing playing"
+                                                    font.pixelSize: 11
+                                                    color: root.textDim
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                            Image {
+                                                source: zoneRowItem.modelData.state === "Playing"
+                                                        ? "qrc:/icons/play.svg" : "qrc:/icons/pause.svg"
+                                                sourceSize.width: 12
+                                                sourceSize.height: 12
+                                                opacity: 0.5
+                                                visible: zoneRowItem.modelData.state === "Playing"
+                                                         || zoneRowItem.modelData.state === "Paused"
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.margins: 8
+                                    visible: app.hasVolume
+                                    spacing: 8
+                                    Image {
+                                        source: "qrc:/icons/volume.svg"
+                                        sourceSize.width: 16
+                                        sourceSize.height: 16
+                                        opacity: 0.6
+                                    }
+                                    Slider {
+                                        id: zoneVolume
+                                        Layout.fillWidth: true
+                                        from: app.volumeMin
+                                        to: app.volumeMax
+                                        onMoved: app.changeVolume(value)
+                                        Binding on value {
+                                            when: !zoneVolume.pressed
+                                            value: app.volume
+                                        }
+                                    }
+                                    Label {
+                                        text: Math.round(app.volume)
+                                        font.pixelSize: 12
+                                        color: root.textDim
+                                        Layout.preferredWidth: 28
+                                    }
+                                }
+
+                                MenuSeparator { Layout.fillWidth: true }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Button {
+                                        flat: true
+                                        text: "Group zones\u2026"
+                                        icon.source: "qrc:/icons/link.svg"
+                                        icon.color: "#c9cad4"
+                                        onClicked: {
+                                            zoneMenu.close()
+                                            app.requestGroupInfo()
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Button {
+                                        flat: true
+                                        text: "This computer\u2026"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Play to this computer"
+                                        onClicked: {
+                                            zoneMenu.close()
+                                            bridgeWizard.open()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1669,9 +1788,12 @@ ApplicationWindow {
     }
 
     // ══════════════════ Full-screen now playing (from the bar) ═════════════
+    // Like Roon, the transport bar stays visible underneath; Now Playing
+    // only takes over the area above it.
     Rectangle {
         id: npView
         anchors.fill: parent
+        anchors.bottomMargin: app.connectionState === "connected" ? transport.height : 0
         color: "#0f0f13"
         visible: opacity > 0
         opacity: root.npOpen ? 1 : 0
@@ -1727,11 +1849,24 @@ ApplicationWindow {
                 }
             }
 
+            // Roon's Now Playing: cover on the left, big type on the right;
+            // stacked on narrow windows.
+            GridLayout {
+                id: npBody
+                readonly property bool wide: npView.width >= 900
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.leftMargin: 40
+                Layout.rightMargin: 40
+                Layout.bottomMargin: 32
+                columns: wide ? 2 : 1
+                columnSpacing: 48
+                rowSpacing: 16
+
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: 24
-                Layout.rightMargin: 24
+                Layout.preferredWidth: npBody.wide ? npBody.width * 0.45 : -1
 
                 Rectangle {
                     id: npArt
@@ -1763,37 +1898,50 @@ ApplicationWindow {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                spacing: 2
+                Layout.preferredWidth: npBody.wide ? npBody.width * 0.55 : -1
+                Layout.alignment: npBody.wide ? Qt.AlignVCenter : Qt.AlignTop
+                spacing: 6
 
                 Label {
                     Layout.fillWidth: true
                     text: app.title
-                    font.pixelSize: 24
+                    font.pixelSize: npBody.wide ? 38 : 24
                     font.bold: true
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
                 Label {
                     Layout.fillWidth: true
                     text: app.artist
-                    font.pixelSize: 15
-                    color: "#b9bac4"
+                    font.pixelSize: npBody.wide ? 20 : 15
+                    color: "#c9cad4"
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
                 Label {
                     Layout.fillWidth: true
                     text: app.album
-                    font.pixelSize: 13
+                    font.pixelSize: npBody.wide ? 16 : 13
                     color: root.textDim
                     elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
                 }
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    text: app.zoneIndex >= 0 && app.zoneIndex < app.zoneList.length
+                          ? "Playing on " + app.zoneList[app.zoneIndex] : ""
+                    font.pixelSize: 12
+                    color: root.textOff
+                    horizontalAlignment: npBody.wide ? Text.AlignLeft : Text.AlignHCenter
+                }
+                // Wraps on narrow widths instead of pushing buttons off-screen.
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.alignment: npBody.wide ? Qt.AlignLeft : Qt.AlignHCenter
+                    Layout.topMargin: 10
                     visible: root.experimentalQueue && app.favoriteKnown
                     spacing: 8
 
@@ -1954,95 +2102,6 @@ ApplicationWindow {
                     }
                 }
             }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: 32
-                Layout.rightMargin: 32
-                spacing: 10
-
-                Label {
-                    text: fmt(npSeek.pressed ? npSeek.value : app.seekPosition)
-                    font.pixelSize: 12
-                    color: root.textDim
-                }
-                Slider {
-                    id: npSeek
-                    Layout.fillWidth: true
-                    from: 0
-                    to: Math.max(1, app.trackLength)
-                    enabled: app.trackLength > 0
-                    onPressedChanged: if (!pressed) app.seekTo(value)
-
-                    Binding on value {
-                        when: !npSeek.pressed
-                        value: app.seekPosition
-                    }
-                }
-                Label {
-                    text: fmt(app.trackLength)
-                    font.pixelSize: 12
-                    color: root.textDim
-                }
-            }
-
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.bottomMargin: 24
-                spacing: 20
-
-                ToolButton {
-                    icon.source: "qrc:/icons/shuffle.svg"
-                    icon.width: 19
-                    icon.height: 19
-                    icon.color: app.shuffle ? root.Material.accent : "#6a6b75"
-                    ToolTip.visible: hovered
-                    ToolTip.text: app.shuffle ? "Shuffle on" : "Shuffle off"
-                    onClicked: app.toggleShuffle()
-                }
-                RoundButton {
-                    flat: true
-                    icon.source: "qrc:/icons/prev.svg"
-                    icon.width: 26
-                    icon.height: 26
-                    icon.color: enabled ? "#c9cad4" : root.textOff
-                    implicitWidth: 54
-                    implicitHeight: 54
-                    enabled: app.canPrevious
-                    onClicked: app.previous()
-                }
-                RoundButton {
-                    implicitWidth: 72
-                    implicitHeight: 72
-                    icon.source: app.playState === "Playing" ? "qrc:/icons/pause.svg"
-                                                             : "qrc:/icons/play.svg"
-                    icon.width: 32
-                    icon.height: 32
-                    icon.color: "#101014"
-                    Material.background: root.Material.accent
-                    onClicked: app.playPause()
-                }
-                RoundButton {
-                    flat: true
-                    icon.source: "qrc:/icons/next.svg"
-                    icon.width: 26
-                    icon.height: 26
-                    icon.color: enabled ? "#c9cad4" : root.textOff
-                    implicitWidth: 54
-                    implicitHeight: 54
-                    enabled: app.canNext
-                    onClicked: app.next()
-                }
-                ToolButton {
-                    icon.source: "qrc:/icons/radio.svg"
-                    icon.width: 19
-                    icon.height: 19
-                    icon.color: app.autoRadio ? root.Material.accent : "#6a6b75"
-                    ToolTip.visible: hovered
-                    ToolTip.text: app.autoRadio ? "Roon Radio on — keeps playing after the queue"
-                                                : "Roon Radio off"
-                    onClicked: app.toggleRadio()
-                }
             }
         }
     }

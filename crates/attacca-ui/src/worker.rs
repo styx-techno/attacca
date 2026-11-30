@@ -283,7 +283,26 @@ fn push_queue(qt: &CxxQtThread<App>, items: &[QueueItem]) {
 fn push_zone_list(qt: &CxxQtThread<App>, zones: &[Zone], sel: usize) {
     let names: Vec<String> = zones.iter().map(|z| z.display_name.clone()).collect();
     let index = sel as i32;
+    let details = serde_json::Value::Array(
+        zones
+            .iter()
+            .map(|z| {
+                let volume = z.outputs.iter().find_map(|o| o.volume.as_ref()).map(|v| {
+                    serde_json::json!({"value": v.value, "min": v.min, "max": v.max})
+                });
+                serde_json::json!({
+                    "name": z.display_name,
+                    "state": format!("{:?}", z.state),
+                    "nowPlaying": z.now_playing.as_ref().map(|np| np.one_line.line1.clone()).unwrap_or_default(),
+                    "volume": volume,
+                    "outputs": z.outputs.len(),
+                })
+            })
+            .collect(),
+    )
+    .to_string();
     push(qt, move |mut app| {
+        app.as_mut().set_zone_details(QString::from(&details));
         let mut list = QList::<QString>::default();
         for n in &names {
             list.append(QString::from(n));
