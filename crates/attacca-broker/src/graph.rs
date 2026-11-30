@@ -211,7 +211,7 @@ impl Graph {
         let Some(o) = self.objects.get(&oid) else { return };
         let mut refs: Vec<u64> = o.fields.0.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
         if let Some((_, items)) = &o.items {
-            refs.extend(items.iter().take(3).filter_map(Value::as_ref_id));
+            refs.extend(items.iter().take(12).filter_map(Value::as_ref_id));
         }
         for r in refs {
             self.tree(r, depth - 1, out, indent + 1);

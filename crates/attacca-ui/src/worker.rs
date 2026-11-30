@@ -43,6 +43,7 @@ pub enum Cmd {
     SaveQueue(String),
     AddPlayingToPlaylist(String),
     StartRadio,
+    SignalPath,
     ListTags,
     TagPlaying { id: String, album: bool },
 }
@@ -539,6 +540,20 @@ impl BrokerCtx {
                 .to_string();
                 push(&qt, move |mut app| app.as_mut().playlists_loaded(QString::from(&json)));
             }
+            attacca_broker::Event::SignalPath { quality, steps, .. } => {
+                use attacca_broker::signal_path::quality_name;
+                let json = serde_json::json!({
+                    "quality": quality,
+                    "qualityName": quality_name(quality),
+                    "steps": steps.into_iter().map(|(q, text)| serde_json::json!({
+                        "quality": q,
+                        "qualityName": quality_name(q),
+                        "text": text,
+                    })).collect::<Vec<_>>(),
+                })
+                .to_string();
+                push(&qt, move |mut app| app.as_mut().signal_path_loaded(QString::from(&json)));
+            }
             attacca_broker::Event::Tags(list) => {
                 let json = serde_json::Value::Array(
                     list.into_iter()
@@ -853,6 +868,12 @@ async fn session(
                     Cmd::StartRadio => {
                         if let Some(z) = zone {
                             broker.start_radio(&z.zone_id);
+                        }
+                        Ok(())
+                    }
+                    Cmd::SignalPath => {
+                        if let Some(z) = zone {
+                            broker.send(attacca_broker::Op::SignalPath { zone_id: z.zone_id.clone() });
                         }
                         Ok(())
                     }

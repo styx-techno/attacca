@@ -155,6 +155,15 @@ ApplicationWindow {
             }
         }
 
+        onSignalPathLoaded: json => {
+            const sp = JSON.parse(json)
+            signalPathModel.clear()
+            for (const st of sp.steps)
+                signalPathModel.append(st)
+            signalPathPopup.overall = sp.steps.length > 0 ? sp.qualityName : ""
+            signalPathPopup.open()
+        }
+
         onTagsLoaded: json => {
             tagModel.clear()
             for (const t of JSON.parse(json))
@@ -193,6 +202,15 @@ ApplicationWindow {
     ListModel { id: groupModel }
     ListModel { id: playlistModel }
     ListModel { id: tagModel }
+    ListModel { id: signalPathModel }
+
+    function qualityColor(q) {
+        // Roon's colours: purple lossless/enhanced, green high, yellow low.
+        if (q >= 3) return "#a678ff"
+        if (q === 2) return "#4caf50"
+        if (q === 1) return "#e0b030"
+        return "#8a8b95"
+    }
     ListModel { id: navModel }
 
     // Sections Roon's own app has that its extension API does not expose. They
@@ -1548,6 +1566,51 @@ ApplicationWindow {
                         }
                     }
                     Button {
+                        id: signalPathButton
+                        flat: true
+                        text: "Signal path"
+                        icon.source: "qrc:/icons/speaker.svg"
+                        icon.color: "#c9cad4"
+                        onClicked: app.requestSignalPath()
+
+                        Popup {
+                            id: signalPathPopup
+                            property string overall: ""
+                            y: signalPathButton.height
+                            width: 360
+                            padding: 14
+
+                            ColumnLayout {
+                                width: parent.width
+                                spacing: 8
+                                Label {
+                                    text: signalPathPopup.overall === ""
+                                          ? "No signal path (nothing playing)"
+                                          : "Signal path: " + signalPathPopup.overall
+                                    font.bold: true
+                                    color: "#e6e7ee"
+                                }
+                                Repeater {
+                                    model: signalPathModel
+                                    delegate: RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Rectangle {
+                                            width: 10; height: 10; radius: 5
+                                            color: root.qualityColor(model.quality)
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: model.text
+                                            wrapMode: Text.WordWrap
+                                            color: "#c9cad4"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button {
                         flat: true
                         text: "Radio"
                         icon.source: "qrc:/icons/radio.svg"
@@ -1718,8 +1781,8 @@ ApplicationWindow {
                   + "editing off by itself and everything else keeps working.\n\n"
                   + "When on: right-click a queue item to move or remove it, "
                   + "use the heart next to the playing track, save the queue "
-                  + "or the playing track to playlists, tag it, and start "
-                  + "Roon Radio from it."
+                  + "or the playing track to playlists, tag it, start "
+                  + "Roon Radio from it, and see its signal path."
         }
     }
 

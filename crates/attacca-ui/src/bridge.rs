@@ -89,6 +89,12 @@ pub mod qobject {
         #[cxx_name = "playlistsLoaded"]
         fn playlists_loaded(self: Pin<&mut App>, playlists_json: QString);
 
+        /// Signal path of the selected zone as JSON:
+        /// {quality, qualityName, steps: [{quality, qualityName, text}, …]}
+        #[qsignal]
+        #[cxx_name = "signalPathLoaded"]
+        fn signal_path_loaded(self: Pin<&mut App>, json: QString);
+
         /// Tags as a JSON array: [{id, name}, …]
         #[qsignal]
         #[cxx_name = "tagsLoaded"]
@@ -195,6 +201,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "startRadioFromTrack"]
         fn start_radio_from_track(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "requestSignalPath"]
+        fn request_signal_path(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "requestTags"]
@@ -424,6 +434,10 @@ impl qobject::App {
 
     pub fn start_radio_from_track(self: Pin<&mut Self>) {
         self.send(Cmd::StartRadio);
+    }
+
+    pub fn request_signal_path(self: Pin<&mut Self>) {
+        self.send(Cmd::SignalPath);
     }
 
     pub fn request_tags(self: Pin<&mut Self>) {

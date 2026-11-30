@@ -12,6 +12,7 @@ use crate::favorites;
 use crate::playlists;
 use crate::queue::{self, Placement};
 use crate::radio;
+use crate::signal_path;
 use crate::tags;
 use crate::session::{Error, Session};
 use std::time::Duration;
@@ -58,6 +59,8 @@ pub enum Op {
     /// Start Roon Radio seeded by the playing track (if still
     /// `expect_track_id`). Replaces the zone's queue.
     StartRadio { zone_id: String, expect_track_id: i64 },
+    /// Read the zone's signal path (answered with [`Event::SignalPath`]).
+    SignalPath { zone_id: String },
     /// List tags (answered with [`Event::Tags`]).
     ListTags,
     /// Tag the playing track (or its album), if still `expect_track_id`.
@@ -94,6 +97,13 @@ pub enum Event {
     },
     /// Writable playlists as (stable id, name).
     Playlists(Vec<(String, String)>),
+    /// Signal path of `zone_id`: overall quality and (quality, text) steps.
+    /// Qualities are Roon's levels, see [`signal_path::quality_name`].
+    SignalPath {
+        zone_id: String,
+        quality: i64,
+        steps: Vec<(i64, String)>,
+    },
     /// Tags as (stable id, name).
     Tags(Vec<(String, String)>),
     /// An action succeeded; the message is meant for the user.
@@ -218,6 +228,13 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
             Op::StartRadio { zone_id, expect_track_id } => {
                 start_radio(s, zone_id, *expect_track_id, &on_event).await
             }
+            Op::SignalPath { zone_id } => signal_path::get(s, zone_id).await.map(|sp| {
+                on_event(Event::SignalPath {
+                    zone_id: zone_id.clone(),
+                    quality: sp.quality,
+                    steps: sp.steps.into_iter().map(|st| (st.quality, st.text)).collect(),
+                })
+            }),
             Op::ListTags => tags::list(s).await.map(|v| {
                 on_event(Event::Tags(
                     v.into_iter().filter(|t| !t.id.is_empty()).map(|t| (t.id, t.name)).collect(),
@@ -239,6 +256,7 @@ async fn run(target: Target, mut rx: mpsc::UnboundedReceiver<Op>, on_event: impl
                     "Playlist"
                 }
                 Op::StartRadio { .. } => "Roon Radio",
+                Op::SignalPath { .. } => "Signal path",
                 Op::ListTags | Op::TagPlaying { .. } => "Tag",
                 _ => "Queue edit",
             };

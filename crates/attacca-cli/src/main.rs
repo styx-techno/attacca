@@ -44,6 +44,7 @@ Roon update; no pairing needed, the Core is found via SOOD):
     x-radio-now ZONE   Let Roon Radio take over now (Zone::AutoSwimNow)
     x-album-title ZONE set TITLE|clear
                        Set a local title for the playing album, or drop that edit
+    x-signal ZONE      Show the zone's signal path (while playing)
     x-tags             List tags
     x-tag ZONE TAG track|album add|remove
                        Add/remove the playing track or album to a tag (by handle)
@@ -428,6 +429,15 @@ async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Resul
             q::probe(&s2).await?;
             let np2 = attacca_broker::favorites::now_playing(&s2, &z).await?;
             println!("album title now {:?}", np2.album_title);
+        }
+        "x-signal" => {
+            use attacca_broker::signal_path;
+            let z = zone_id()?;
+            let sp = signal_path::get(&session, &z).await?;
+            println!("quality: {} ({})", signal_path::quality_name(sp.quality), sp.quality);
+            for st in sp.steps {
+                println!("  [{}] {}", signal_path::quality_name(st.quality), st.text);
+            }
         }
         "x-tags" => {
             for t in attacca_broker::tags::list(&session).await? {

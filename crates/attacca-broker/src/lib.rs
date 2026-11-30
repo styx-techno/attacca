@@ -26,6 +26,7 @@ pub mod playlists;
 pub mod queue;
 pub mod radio;
 pub mod session;
+pub mod signal_path;
 pub mod tags;
 pub mod wire;
 
