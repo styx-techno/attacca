@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 attacca-core = { path = "../attacca-core" }
+attacca-broker = { path = "../attacca-broker" }
 roon-sood = "0.5"
 tokio = { workspace = true }
 anyhow = { workspace = true }

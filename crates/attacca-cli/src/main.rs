@@ -17,7 +17,17 @@ COMMANDS:
     watch              Pair, then stream zone / now-playing events (default)
     discover           Raw SOOD sweep: list Cores with host, port and version
     toggle [ZONE]      Play/pause a zone (matched by name substring), then exit
+    queue [ZONE]       Print a zone's queue via the official API, then exit
     help               Show this message
+
+EXPERIMENTAL (Roon's internal protocol on TCP 9332 — may break with any
+Roon update; no pairing needed, the Core is found via SOOD):
+    x-zones            List zones as the internal protocol sees them
+    x-queue ZONE       Print a zone's queue with TransportItemIds
+    x-remove ZONE ID…  Remove queue items (ids as printed by `queue`)
+    x-move ZONE ID before|after ID
+                       Move a queue item relative to another
+    x-clear ZONE       Remove everything after the current track
 
 OPTIONS:
     --host <IP>        Skip discovery and connect directly to this host
@@ -66,6 +76,11 @@ async fn main() -> anyhow::Result<()> {
             })
             .await
         }
+        Some("queue") => {
+            let filter = command.get(1).cloned();
+            with_core(host, port, |core| async move { queue(core, filter).await }).await
+        }
+        Some(x) if x.starts_with("x-") => experimental(host, &command).await,
         None | Some("watch") => {
             with_core(host, port, |core| async move { watch(core).await }).await
         }
@@ -217,4 +232,144 @@ fn print_zone(zone: &Zone) {
     if let Some(np) = &zone.now_playing {
         println!("    ♪ {}", np.one_line.line1);
     }
+}
+
+/// Print the selected zone's queue as the official API reports it.
+async fn queue(core: attacca_core::Core, filter: Option<String>) -> anyhow::Result<()> {
+    let transport = core.transport();
+    let mut zones = transport.subscribe_zones().await?;
+    let zone = loop {
+        match zones.recv().await {
+            Some(ZoneEvent::Initial(zs)) => break pick_zone(&zs, &filter)?,
+            Some(_) => continue,
+            None => anyhow::bail!("zone subscription ended"),
+        }
+    };
+    println!("queue of \"{}\" (zone_id {})", zone.display_name, zone.zone_id);
+    let (_key, mut rx) = transport.subscribe_queue(&zone.zone_id, 100).await?;
+    if let Some(attacca_core::QueueEvent::Subscribed(items)) = rx.recv().await {
+        for it in items {
+            println!("  {:>8}  {}", it.queue_item_id, it.one_line.line1);
+        }
+    }
+    Ok(())
+}
+
+fn pick_zone(zones: &[Zone], filter: &Option<String>) -> anyhow::Result<Zone> {
+    zones
+        .iter()
+        .find(|z| match filter {
+            Some(f) => z.display_name.to_lowercase().contains(&f.to_lowercase()),
+            None => true,
+        })
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no zone matching {filter:?}"))
+}
+
+/// The first Core SOOD finds (or the one at `host`), as a broker target.
+async fn broker_target(host: Option<String>) -> anyhow::Result<attacca_broker::Target> {
+    let (discovery, mut cores) = roon_sood::SoodDiscovery::start().await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut found = None;
+    while let Ok(Ok(core)) = tokio::time::timeout_at(deadline, cores.recv()).await {
+        if host.as_deref().is_none_or(|h| core.host.to_string() == h) {
+            found = Some(core);
+            break;
+        }
+    }
+    discovery.stop().await;
+    let core = found.ok_or_else(|| anyhow::anyhow!("no Roon Core found via SOOD"))?;
+    let id = attacca_broker::server_broker_id(&core.core_id).ok_or_else(|| {
+        anyhow::anyhow!("core id {:?} is not a UUID; set ATTACCA_BROKER_ID", core.core_id)
+    })?;
+    println!(
+        "core \"{}\" at {} ({})",
+        core.name.as_deref().unwrap_or("?"),
+        core.host,
+        core.display_version.as_deref().unwrap_or("?")
+    );
+    Ok(attacca_broker::Target {
+        host: core.host.to_string(),
+        server_broker_id: id,
+        client_name: "Attacca CLI".into(),
+    })
+}
+
+async fn experimental(host: Option<String>, command: &[String]) -> anyhow::Result<()> {
+    use attacca_broker::{queue as q, Placement, Session};
+
+    let target = broker_target(host).await?;
+    let session =
+        Session::connect(&target.host, target.server_broker_id, &target.client_name).await?;
+    let n = q::probe(&session).await?;
+    println!("internal protocol OK: {n} zone(s), {} object(s) in the graph", session.with_graph(|g| g.len()));
+    let zones = q::zones(&session);
+
+    let zone_arg = command.get(1);
+    let zone_id = || -> anyhow::Result<String> {
+        let f = zone_arg.ok_or_else(|| anyhow::anyhow!("missing ZONE"))?.to_lowercase();
+        zones
+            .iter()
+            .find(|(id, name)| name.to_lowercase().contains(&f) || id.starts_with(&f))
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| anyhow::anyhow!("no zone matching {f:?}; try x-zones"))
+    };
+    let ids = |args: &[String]| -> anyhow::Result<Vec<u64>> {
+        args.iter()
+            .map(|a| a.parse().map_err(|_| anyhow::anyhow!("not a queue item id: {a}")))
+            .collect()
+    };
+    let print_queue = |entries: &[q::QueueEntry]| {
+        for e in entries {
+            let id = e.id.map_or("?".into(), |v| v.to_string());
+            println!("  {:>8}{}", id, if e.is_current { "  (current)" } else { "" });
+        }
+    };
+
+    match command[0].as_str() {
+        "x-zones" => {
+            for (id, name) in &zones {
+                println!("  {id}  {name}");
+            }
+        }
+        "x-queue" => print_queue(&q::items(&session, &zone_id()?).await?),
+        "x-remove" => {
+            let z = zone_id()?;
+            q::remove(&session, &z, &ids(&command[2..])?).await?;
+            settle_then_print(&session, &z, print_queue).await?;
+        }
+        "x-move" => {
+            let z = zone_id()?;
+            let (item, rel, anchor) = match &command[2..] {
+                [a, r, b] => (ids(std::slice::from_ref(a))?[0], r.as_str(), ids(std::slice::from_ref(b))?[0]),
+                _ => anyhow::bail!("usage: x-move ZONE ID before|after ID"),
+            };
+            let to = match rel {
+                "before" => Placement::Before(anchor),
+                "after" => Placement::After(anchor),
+                _ => anyhow::bail!("expected before or after, got {rel}"),
+            };
+            q::move_items(&session, &z, &[item], to).await?;
+            settle_then_print(&session, &z, print_queue).await?;
+        }
+        "x-clear" => {
+            let z = zone_id()?;
+            let n = q::clear_upcoming(&session, &z).await?;
+            println!("removing {n} upcoming item(s)");
+            settle_then_print(&session, &z, print_queue).await?;
+        }
+        other => anyhow::bail!("unknown command: {other}"),
+    }
+    Ok(())
+}
+
+async fn settle_then_print(
+    session: &attacca_broker::Session,
+    zone_id: &str,
+    print: impl Fn(&[attacca_broker::queue::QueueEntry]),
+) -> anyhow::Result<()> {
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    println!("queue now:");
+    print(&attacca_broker::queue::items(session, zone_id).await?);
+    Ok(())
 }

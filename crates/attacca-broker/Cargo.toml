@@ -1,0 +1,15 @@
+[package]
+name = "attacca-broker"
+description = "Experimental client for Roon's internal desktop protocol (Sooloos.Broker.Remoting)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Only packages that are already in Cargo.lock, so the Flatpak
+# cargo-sources.json does not need regenerating for this crate.
+[dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "sync"] }
+tracing = { workspace = true }
+thiserror = "2"
+getrandom = "0.3"
