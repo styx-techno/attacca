@@ -191,9 +191,11 @@ fn in_flatpak() -> bool {
 }
 
 fn installed_version() -> String {
-    let Some(dir) = program_dir() else {
-        return String::new();
-    };
+    program_dir().map(|dir| read_version(&dir)).unwrap_or_default()
+}
+
+/// The human-readable version of the Bridge tree at `dir`, or "" if unknown.
+fn read_version(dir: &Path) -> String {
     match std::fs::read_to_string(dir.join("VERSION")) {
         // Line 2 is the human-readable one: "2.71 (build 1683) production".
         Ok(v) => v.lines().nth(1).unwrap_or_default().trim().to_owned(),
@@ -431,6 +433,22 @@ fn install_inner(
     let unpacked = staging.join("RoonBridge");
     if !unpacked.join("start.sh").exists() {
         bail!("unexpected archive layout (no RoonBridge/start.sh)");
+    }
+
+    // Roon republishes Bridge far less often than the Core, so an "update"
+    // usually downloads the build that is already installed. Reinstalling it
+    // would only restart the service for nothing, so stop here when the
+    // running install is healthy and the same build.
+    let new_version = read_version(&unpacked);
+    if !new_version.is_empty()
+        && new_version == installed_version()
+        && unit_file.exists()
+        && service_is_active()
+        && raat_answers()
+    {
+        return Ok(format!(
+            "Roon Bridge is already up to date ({new_version}) — nothing to install."
+        ));
     }
 
     status(qt, "Checking system requirements…", -1.0);
